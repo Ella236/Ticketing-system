@@ -1,0 +1,10 @@
+{
+  "description": "Manage support tickets from intake to resolution with assignment, status tracking, collaboration, and reporting for teams supporting internal systems.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}
