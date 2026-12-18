@@ -18,6 +18,8 @@ import {
   Crown,
   Download,
   Eye,
+  FileImage,
+  FileSpreadsheet,
   FileText,
   Filter,
   Folder,
@@ -55,6 +57,13 @@ import {
 type ThemeMode = "light" | "dark" | "system";
 type AccentTheme = "blue" | "indigo" | "emerald" | "violet" | "rose";
 type Role = "Admin" | "Agent" | "Reporter";
+type UploadedFileMeta = {
+  name: string;
+  size: number;
+  type: string;
+  dataUrl?: string;
+  textContent?: string;
+};
 type RoleKey = "Owner" | "Admin" | "User" | "Reporter";
 type AccessLevel = "View" | "Edit" | "Modify";
 type PermissionMatrix = Record<string, Record<RoleKey, AccessLevel>>;
@@ -1309,6 +1318,210 @@ function Dashboard({
           </section>
         </div>
       </div>
+    </div>
+  );
+}
+
+function OverviewPage({
+  tickets,
+  members,
+  onSelect,
+  onNavigate,
+}: {
+  tickets: Ticket[];
+  members: User[];
+  onSelect: (ticket: Ticket) => void;
+  onNavigate: (page: string) => void;
+}) {
+  const [range, setRange] = useState("30");
+  const scoped = tickets.filter((ticket) => {
+    if (range === "all") return true;
+    const ageDays = Math.abs((now.getTime() - new Date(ticket.createdAt).getTime()) / 86400000);
+    return ageDays <= Number(range);
+  });
+  const active = scoped.filter((ticket) => !["Resolved", "Closed"].includes(ticket.status));
+  const resolved = scoped.filter((ticket) => ["Resolved", "Closed"].includes(ticket.status));
+  const overdue = scoped.filter(isOverdue);
+  const criticalOrOverdue = scoped.filter(
+    (ticket) => ticket.priority === "Critical" || isOverdue(ticket),
+  );
+  const slaRate = scoped.length
+    ? Math.round(((scoped.length - overdue.length) / scoped.length) * 100)
+    : 100;
+  const resolutionRate = scoped.length ? Math.round((resolved.length / scoped.length) * 100) : 0;
+  const maxStage = Math.max(
+    ...STATUSES.map((status) => scoped.filter((ticket) => ticket.status === status).length),
+    1,
+  );
+  const activeAgents = members.filter(
+    (user) => user.role !== "Reporter" && user.status !== "Deactivated",
+  );
+  const moduleCounts = Array.from(new Set(scoped.map((ticket) => ticket.module)))
+    .map((mod) => ({
+      module: mod,
+      count: scoped.filter((ticket) => ticket.module === mod).length,
+      open: active.filter((ticket) => ticket.module === mod).length,
+    }))
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 6);
+
+  return (
+    <div className="page dashboard overview-page">
+      <div className="page-heading">
+        <div>
+          <span className="eyebrow">WORKSPACE ANALYTICS & SLA HEALTH</span>
+          <h1>Workspace overview</h1>
+          <p>System-wide ticket pipeline, team capacity, and module hotspots.</p>
+        </div>
+        <div className="home-header-actions">
+          <label className="button range-select">
+            <CalendarDays size={16} />
+            <select value={range} onChange={(event) => setRange(event.target.value)}>
+              <option value="7">Last 7 days</option>
+              <option value="30">Last 30 days</option>
+              <option value="all">All time</option>
+            </select>
+            <ChevronDown size={14} />
+          </label>
+          <button className="button" onClick={() => onNavigate("reports")}>
+            <FileText size={15} /> Full report
+          </button>
+        </div>
+      </div>
+
+      <div className="metrics">
+        <MetricCard
+          label="Open backlog"
+          value={active.length}
+          trend={`${scoped.length} total in period`}
+          icon={TicketCheck}
+          tone="blue"
+        />
+        <MetricCard
+          label="SLA compliance"
+          value={`${slaRate}%`}
+          trend={`${overdue.length} overdue right now`}
+          icon={CheckCircle2}
+          tone="green"
+        />
+        <MetricCard
+          label="Resolution rate"
+          value={`${resolutionRate}%`}
+          trend={`${resolved.length} resolved or closed`}
+          icon={Check}
+          tone="violet"
+        />
+        <MetricCard
+          label="Critical & overdue"
+          value={criticalOrOverdue.length}
+          trend="Requires immediate triage"
+          icon={AlertCircle}
+          tone="red"
+        />
+      </div>
+
+      <div className="dashboard-grid">
+        <section className="panel stage-panel">
+          <div className="panel-heading">
+            <div>
+              <h2>Tickets by stage</h2>
+              <p>Current distribution across workflow statuses</p>
+            </div>
+            <button className="text-button" onClick={() => onNavigate("tickets")}>
+              Explore tickets
+            </button>
+          </div>
+          <div className="stage-chart">
+            {STATUSES.map((status) => {
+              const count = scoped.filter((ticket) => ticket.status === status).length;
+              return (
+                <div className="stage-row" key={status}>
+                  <span>{status}</span>
+                  <div className="bar-track">
+                    <i style={{ width: `${count ? Math.max(8, (count / maxStage) * 100) : 0}%` }} />
+                  </div>
+                  <b>{count}</b>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        <section className="panel assignee-panel">
+          <div className="panel-heading">
+            <div>
+              <h2>Team workload</h2>
+              <p>Active open tickets per workspace member</p>
+            </div>
+            <button className="text-button" onClick={() => onNavigate("users")}>
+              Manage users
+            </button>
+          </div>
+          <div className="assignee-list">
+            {activeAgents.map((user) => {
+              const count = active.filter((ticket) => ticket.assigneeId === user.id).length;
+              return (
+                <div className="assignee-row" key={user.id}>
+                  <Avatar user={user} />
+                  <div>
+                    <b>{user.name}</b>
+                    <span>{user.id === "u1" ? "Owner" : user.role === "Agent" ? "User" : user.role}</span>
+                  </div>
+                  <div className="load">
+                    <span>
+                      <i style={{ width: `${Math.min(count * 25, 100)}%` }} />
+                    </span>
+                    <b>{count}</b>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      </div>
+
+      <section className="panel overview-modules-panel">
+        <div className="panel-heading">
+          <div>
+            <h2>Top areas / modules</h2>
+            <p>Where support volume is concentrated across core system modules</p>
+          </div>
+          <button className="text-button" onClick={() => onNavigate("reports")}>
+            Module breakdown <ChevronRight size={14} />
+          </button>
+        </div>
+        <div className="overview-module-grid">
+          {moduleCounts.map((item) => (
+            <div className="overview-module-card" key={item.module}>
+              <div className="overview-module-top">
+                <i style={{ background: moduleColor(item.module) }} />
+                <b>{item.module}</b>
+              </div>
+              <div className="overview-module-stats">
+                <span>
+                  <strong>{item.count}</strong> total
+                </span>
+                <span>
+                  <strong>{item.open}</strong> open
+                </span>
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section className="panel recent-panel">
+        <div className="panel-heading">
+          <div>
+            <h2>Needs attention</h2>
+            <p>Critical and overdue tickets across the workspace</p>
+          </div>
+          <button className="text-button" onClick={() => onNavigate("tickets")}>
+            View all <ChevronRight size={14} />
+          </button>
+        </div>
+        <TicketTable tickets={criticalOrOverdue.slice(0, 6)} onSelect={onSelect} compact />
+      </section>
     </div>
   );
 }
@@ -2732,47 +2945,416 @@ function UsersPage({
   );
 }
 
-function FilesPage({ tickets }: { tickets: Ticket[] }) {
-  const files = tickets.flatMap((ticket) => ticket.attachments.map((name) => ({ name, ticket })));
+type FileCategory = "image" | "spreadsheet" | "document";
+
+const getFileExt = (name: string) => {
+  const idx = name.lastIndexOf(".");
+  return idx >= 0 ? name.slice(idx + 1).toLowerCase() : "file";
+};
+
+const getFileCategory = (name: string): FileCategory => {
+  const ext = getFileExt(name);
+  if (["png", "jpg", "jpeg", "gif", "webp", "svg"].includes(ext)) return "image";
+  if (["csv", "tsv", "xls", "xlsx"].includes(ext)) return "spreadsheet";
+  return "document";
+};
+
+const formatBytes = (bytes?: number) => {
+  if (!bytes) return "Sample file";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+};
+
+const SEED_FILE_CONTENTS: Record<
+  string,
+  { size: string; summary: string; rows?: string[][]; text?: string }
+> = {
+  "fees-export-error.png": {
+    size: "248 KB",
+    summary: "Captured UI screenshot showing the Fees & Commission statement export stalled.",
+  },
+  "time-deposit-calc.pdf": {
+    size: "412 KB",
+    summary: "Withholding tax & maturity interest audit calculation worksheet for Time Deposit.",
+    text: [
+      "ISSUDESK AUDIT WORKSHEET — TIME DEPOSIT MATURITY",
+      "===================================================",
+      "Ticket Reference : TKT-0006",
+      "Module           : Time Deposit",
+      "Principal Amount : 50,000.00",
+      "Term / Rate      : 180 Days @ 8.50% p.a.",
+      "Gross Interest   : 2,095.89",
+      "Withholding Tax  : 314.38 (15.0% statutory deduction)",
+      "Net Payout       : 51,781.51",
+      "",
+      "Root Cause: Maturity preview cached pre-tax interest.",
+      "Resolution: Cache invalidated; withholding tax deduction applied.",
+    ].join("\n"),
+  },
+  "gl-reconciliation.csv": {
+    size: "18.4 KB",
+    summary: "General Ledger inter-branch fee reversal reconciliation extract.",
+    rows: [
+      ["Journal ID", "Account Code", "Branch", "Transaction Ref", "Debit", "Credit", "Status"],
+      ["GL-9041", "4012-FEE-REV", "Main Branch", "TXN-88210", "1,250.00", "0.00", "Posted"],
+      ["GL-9042", "2090-SUSPENSE", "Branch 04", "TXN-88214", "0.00", "1,250.00", "Delayed"],
+      ["GL-9043", "4012-FEE-REV", "Branch 02", "TXN-88229", "420.00", "0.00", "Posted"],
+      ["GL-9044", "2090-SUSPENSE", "Branch 02", "TXN-88229", "0.00", "420.00", "Pending Sync"],
+    ],
+    text: [
+      "Journal ID,Account Code,Branch,Transaction Ref,Debit,Credit,Status",
+      "GL-9041,4012-FEE-REV,Main Branch,TXN-88210,1250.00,0.00,Posted",
+      "GL-9042,2090-SUSPENSE,Branch 04,TXN-88214,0.00,1250.00,Delayed",
+      "GL-9043,4012-FEE-REV,Branch 02,TXN-88229,420.00,0.00,Posted",
+      "GL-9044,2090-SUSPENSE,Branch 02,TXN-88229,0.00,420.00,Pending Sync",
+    ].join("\n"),
+  },
+};
+
+function downloadAttachment(
+  name: string,
+  meta?: UploadedFileMeta,
+) {
+  if (meta?.dataUrl) {
+    const link = document.createElement("a");
+    link.href = meta.dataUrl;
+    link.download = name;
+    link.click();
+    return;
+  }
+  const seed = SEED_FILE_CONTENTS[name];
+  const body =
+    meta?.textContent ??
+    seed?.text ??
+    `IssuDesk attachment preview for ${name}\n${seed?.summary ?? ""}`;
+  const url = URL.createObjectURL(new Blob([body], { type: "text/plain;charset=utf-8" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+function readUploadedFiles(
+  fileList: FileList | null,
+  onLoaded: (items: UploadedFileMeta[]) => void,
+) {
+  const arr = Array.from(fileList ?? []);
+  if (arr.length === 0) return;
+  Promise.all(
+    arr.map(
+      (file) =>
+        new Promise<UploadedFileMeta>((resolve) => {
+          const isText =
+            file.type.startsWith("text/") ||
+            /\.(csv|tsv|txt|md|json|log)$/i.test(file.name);
+          const dataReader = new FileReader();
+          dataReader.onload = () => {
+            const dataUrl = typeof dataReader.result === "string" ? dataReader.result : undefined;
+            if (isText) {
+              const textReader = new FileReader();
+              textReader.onload = () =>
+                resolve({
+                  name: file.name,
+                  size: file.size,
+                  type: file.type,
+                  dataUrl,
+                  textContent:
+                    typeof textReader.result === "string" ? textReader.result : undefined,
+                });
+              textReader.onerror = () =>
+                resolve({ name: file.name, size: file.size, type: file.type, dataUrl });
+              textReader.readAsText(file);
+            } else {
+              resolve({ name: file.name, size: file.size, type: file.type, dataUrl });
+            }
+          };
+          dataReader.onerror = () =>
+            resolve({ name: file.name, size: file.size, type: file.type });
+          dataReader.readAsDataURL(file);
+        }),
+    ),
+  ).then(onLoaded);
+}
+
+function FilePreviewModal({
+  name,
+  ticket,
+  meta,
+  onClose,
+  onOpenTicket,
+}: {
+  name: string;
+  ticket: Ticket;
+  meta?: UploadedFileMeta;
+  onClose: () => void;
+  onOpenTicket: (ticket: Ticket) => void;
+}) {
+  const ext = getFileExt(name).toUpperCase();
+  const category = getFileCategory(name);
+  const seed = SEED_FILE_CONTENTS[name];
+  const csvRows = useMemo(() => {
+    if (category !== "spreadsheet") return null;
+    if (meta?.textContent) {
+      return meta.textContent
+        .split(/\r?\n/)
+        .filter((line) => line.trim())
+        .slice(0, 50)
+        .map((line) => line.split(","));
+    }
+    return seed?.rows ?? null;
+  }, [category, meta?.textContent, seed?.rows]);
+
   return (
-    <div className="page">
+    <div
+      className="modal-backdrop file-preview-backdrop"
+      onMouseDown={(event) => event.target === event.currentTarget && onClose()}
+    >
+      <div className="file-preview-modal">
+        <header className="file-preview-head">
+          <div className="file-preview-title">
+            <span className="file-ext-badge">{ext}</span>
+            <div>
+              <h2>{name}</h2>
+              <p>
+                {meta ? formatBytes(meta.size) : seed?.size ?? "Attachment"} · Attached to{" "}
+                <b>{ticket.id}</b> ({ticket.module}) · {dateLabel(ticket.createdAt)}
+              </p>
+            </div>
+          </div>
+          <div className="file-preview-actions">
+            <button
+              type="button"
+              className="button"
+              onClick={() => {
+                onClose();
+                onOpenTicket(ticket);
+              }}
+            >
+              View {ticket.id} <ArrowUpRight size={15} />
+            </button>
+            <button
+              type="button"
+              className="button button-primary"
+              onClick={() => downloadAttachment(name, meta)}
+            >
+              <Download size={15} /> Download
+            </button>
+            <button type="button" className="icon-button" onClick={onClose} aria-label="Close preview">
+              <X size={20} />
+            </button>
+          </div>
+        </header>
+
+        <div className="file-preview-body">
+          {category === "image" && meta?.dataUrl ? (
+            <div className="file-preview-image-wrap">
+              <img src={meta.dataUrl} alt={name} />
+            </div>
+          ) : category === "image" ? (
+            <div className="file-preview-mock-screen">
+              <div className="mock-browser-bar">
+                <i />
+                <i />
+                <i />
+                <span>CoreBanking · Fees &amp; Commission Statement Export</span>
+              </div>
+              <div className="mock-screen-content">
+                <AlertCircle size={28} color="#dc2626" />
+                <h3>Preparing download... (504 Gateway Timeout)</h3>
+                <p>
+                  Screenshot captured from <b>{ticket.module}</b> export queue ({ticket.id}). The
+                  batch statement generator stopped responding after 60s.
+                </p>
+                <div className="mock-progress-bar">
+                  <span />
+                </div>
+                <small>Captured: {fullDate(ticket.createdAt)} · {name}</small>
+              </div>
+            </div>
+          ) : category === "spreadsheet" && csvRows ? (
+            <div className="file-preview-table-wrap">
+              <table className="file-preview-table">
+                <thead>
+                  <tr>
+                    {csvRows[0]?.map((cell, index) => (
+                      <th key={index}>{cell}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {csvRows.slice(1).map((row, rIndex) => (
+                    <tr key={rIndex}>
+                      {row.map((cell, cIndex) => (
+                        <td key={cIndex}>{cell}</td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : ext === "PDF" && meta?.dataUrl ? (
+            <iframe className="file-preview-frame" src={meta.dataUrl} title={name} />
+          ) : (
+            <div className="file-preview-doc">
+              <div className="file-preview-doc-meta">
+                <FileText size={18} />
+                <span>{seed?.summary ?? `Document preview for ${name}`}</span>
+              </div>
+              <pre>
+                {meta?.textContent ??
+                  seed?.text ??
+                  `Ticket: ${ticket.id} — ${ticket.title}\nModule: ${ticket.module}\nStatus: ${ticket.status}\n\n${ticket.description}`}
+              </pre>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function FilesPage({
+  tickets,
+  filePreviews,
+  onViewFile,
+  onSelectTicket,
+}: {
+  tickets: Ticket[];
+  filePreviews: Record<string, UploadedFileMeta>;
+  onViewFile: (name: string, ticket: Ticket) => void;
+  onSelectTicket: (ticket: Ticket) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [typeFilter, setTypeFilter] = useState<"All" | "Images" | "Documents" | "Spreadsheets">(
+    "All",
+  );
+  const allFiles = tickets.flatMap((ticket) =>
+    ticket.attachments.map((name) => ({
+      name,
+      ticket,
+      category: getFileCategory(name),
+      ext: getFileExt(name).toUpperCase(),
+      meta: filePreviews[name],
+      seed: SEED_FILE_CONTENTS[name],
+    })),
+  );
+  const shown = allFiles.filter((item) => {
+    if (typeFilter === "Images" && item.category !== "image") return false;
+    if (typeFilter === "Documents" && item.category !== "document") return false;
+    if (typeFilter === "Spreadsheets" && item.category !== "spreadsheet") return false;
+    return `${item.name} ${item.ticket.id} ${item.ticket.title} ${item.ticket.module}`
+      .toLowerCase()
+      .includes(query.toLowerCase());
+  });
+
+  return (
+    <div className="page files-page">
       <div className="page-heading">
         <div>
           <h1>Files</h1>
-          <p>Attachments shared across support tickets.</p>
+          <p>View, inspect, and download attachments shared across support tickets.</p>
+        </div>
+        <div className="files-summary-pills">
+          <span>{allFiles.length} total files</span>
+          <span>{allFiles.filter((f) => f.category === "image").length} images</span>
+          <span>{allFiles.filter((f) => f.category === "document").length} documents</span>
+          <span>{allFiles.filter((f) => f.category === "spreadsheet").length} spreadsheets</span>
         </div>
       </div>
-      <section className="panel files-list">
-        {files.map(({ name, ticket }) => (
-          <div className="file-row" key={name}>
-            <div className="file-icon">
-              <FileText size={20} />
-            </div>
-            <div>
-              <b>{name}</b>
-              <span>
-                Attached to {ticket.id} · {ticket.title}
-              </span>
-            </div>
-            <span>{dateLabel(ticket.createdAt)}</span>
+
+      <div className="toolbar">
+        <div className="search-box">
+          <Search size={16} />
+          <input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Search files or ticket ID..."
+          />
+        </div>
+        <div className="segmented-tabs">
+          {(["All", "Images", "Documents", "Spreadsheets"] as const).map((item) => (
             <button
-              className="icon-button"
-              title={`Download ${name}`}
-              onClick={() => {
-                const url = URL.createObjectURL(
-                  new Blob([`IssuDesk attachment placeholder for ${name}`], { type: "text/plain" }),
-                );
-                const link = document.createElement("a");
-                link.href = url;
-                link.download = name;
-                link.click();
-                URL.revokeObjectURL(url);
-              }}
+              key={item}
+              className={typeFilter === item ? "active" : ""}
+              onClick={() => setTypeFilter(item)}
             >
-              <Download size={17} />
+              {item}
             </button>
-          </div>
-        ))}
+          ))}
+        </div>
+        <span className="result-count">{shown.length} files</span>
+      </div>
+
+      <section className="panel files-list">
+        {shown.map(({ name, ticket, category, ext, meta, seed }) => {
+          const Icon =
+            category === "image"
+              ? FileImage
+              : category === "spreadsheet"
+                ? FileSpreadsheet
+                : FileText;
+          return (
+            <div
+              className="file-row file-row-clickable"
+              key={`${ticket.id}-${name}`}
+              onClick={() => onViewFile(name, ticket)}
+            >
+              <div className={`file-icon type-${category}`}>
+                <Icon size={20} />
+              </div>
+              <div className="file-main-info">
+                <div className="file-title-line">
+                  <b>{name}</b>
+                  <span className="file-ext-pill">{ext}</span>
+                </div>
+                <span>
+                  Attached to{" "}
+                  <button
+                    type="button"
+                    className="file-ticket-link"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onSelectTicket(ticket);
+                    }}
+                  >
+                    {ticket.id}
+                  </button>{" "}
+                  · {ticket.title} · {ticket.module}
+                </span>
+              </div>
+              <span className="file-size-meta">
+                {meta ? formatBytes(meta.size) : seed?.size ?? "Attachment"}
+              </span>
+              <span className="file-date-meta">{dateLabel(ticket.createdAt)}</span>
+              <div className="file-row-actions" onClick={(event) => event.stopPropagation()}>
+                <button
+                  type="button"
+                  className="button"
+                  onClick={() => onViewFile(name, ticket)}
+                >
+                  <Eye size={15} /> View
+                </button>
+                <button
+                  type="button"
+                  className="icon-button"
+                  title={`Download ${name}`}
+                  onClick={() => downloadAttachment(name, meta)}
+                >
+                  <Download size={17} />
+                </button>
+              </div>
+            </div>
+          );
+        })}
+        {shown.length === 0 && (
+          <EmptyState
+            title="No matching files"
+            text="Attach screenshots, PDFs, or CSV files to a ticket to see them here."
+            icon={Folder}
+          />
+        )}
       </section>
     </div>
   );
@@ -2801,11 +3383,17 @@ function TicketDetail({
   currentUser,
   onClose,
   onUpdate,
+  filePreviews,
+  onViewFile,
+  onUploadFiles,
 }: {
   ticket: Ticket;
   currentUser: User;
   onClose: () => void;
   onUpdate: (ticket: Ticket) => void;
+  filePreviews: Record<string, UploadedFileMeta>;
+  onViewFile: (name: string, ticket: Ticket) => void;
+  onUploadFiles: (items: UploadedFileMeta[]) => void;
 }) {
   const [comment, setComment] = useState("");
   const [internal, setInternal] = useState(false);
@@ -2992,6 +3580,53 @@ function TicketDetail({
               </button>
             </div>
           )}
+          {ticket.attachments.length > 0 && (
+            <>
+              <div className="section-heading">
+                <h3>Attachments</h3>
+                <span>{ticket.attachments.length}</span>
+              </div>
+              <div className="detail-attachments">
+                {ticket.attachments.map((name) => {
+                  const category = getFileCategory(name);
+                  const Icon =
+                    category === "image"
+                      ? FileImage
+                      : category === "spreadsheet"
+                        ? FileSpreadsheet
+                        : FileText;
+                  return (
+                    <div className="detail-attachment-chip" key={name}>
+                      <button
+                        type="button"
+                        className="detail-attachment-open"
+                        onClick={() => onViewFile(name, ticket)}
+                      >
+                        <Icon size={15} />
+                        <span>{name}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-button"
+                        title={`View ${name}`}
+                        onClick={() => onViewFile(name, ticket)}
+                      >
+                        <Eye size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-button"
+                        title={`Download ${name}`}
+                        onClick={() => downloadAttachment(name, filePreviews[name])}
+                      >
+                        <Download size={14} />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
           <div className="section-heading">
             <h3>Activity</h3>
             <span>{ticket.history.length}</span>
@@ -3041,6 +3676,9 @@ function TicketDetail({
                 onChange={(event) => {
                   const file = event.target.files?.[0];
                   if (!file) return;
+                  readUploadedFiles(event.target.files, (loaded) => {
+                    onUploadFiles(loaded);
+                  });
                   onUpdate({
                     ...ticket,
                     attachments: [...ticket.attachments, file.name],
@@ -3066,12 +3704,14 @@ function NewTicketModal({
   onCreate,
   nextId,
   defaultAssigneeId,
+  onUploadFiles,
 }: {
   currentUser: User;
   onClose: () => void;
   onCreate: (ticket: Ticket) => void;
   nextId: string;
   defaultAssigneeId?: string;
+  onUploadFiles: (items: UploadedFileMeta[]) => void;
 }) {
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -3170,9 +3810,11 @@ function NewTicketModal({
             <input
               type="file"
               multiple
-              onChange={(event) =>
-                setFiles(Array.from(event.target.files ?? []).map((file) => file.name))
-              }
+              onChange={(event) => {
+                const names = Array.from(event.target.files ?? []).map((file) => file.name);
+                setFiles(names);
+                readUploadedFiles(event.target.files, (loaded) => onUploadFiles(loaded));
+              }}
             />
             {files.length > 0 && <small>{files.join(", ")}</small>}
           </label>
@@ -4084,6 +4726,15 @@ export default function App() {
   const [members, setMembers] = useState(USERS);
   const [notifications, setNotifications] = useState<NotificationItem[]>(NOTIFICATIONS);
   const [activeInboxId, setActiveInboxId] = useState<string | null>(NOTIFICATIONS[0]?.id ?? null);
+  const [filePreviews, setFilePreviews] = useState<Record<string, UploadedFileMeta>>({});
+  const [previewFile, setPreviewFile] = useState<{ name: string; ticket: Ticket } | null>(null);
+  const registerUploadedFiles = (items: UploadedFileMeta[]) => {
+    setFilePreviews((current) => {
+      const next = { ...current };
+      for (const item of items) next[item.name] = item;
+      return next;
+    });
+  };
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => {
     const saved = localStorage.getItem("issudesk-theme-mode");
     return saved === "dark" || saved === "light" || saved === "system" ? saved : "light";
@@ -4240,7 +4891,7 @@ export default function App() {
     ]);
   };
   let content;
-  if (page === "home" || page === "overview")
+  if (page === "home")
     content = (
       <Dashboard
         tickets={tickets}
@@ -4257,6 +4908,15 @@ export default function App() {
         }}
         onInvite={() => setInviting(true)}
         onToggleComplete={toggleCompleteTicket}
+      />
+    );
+  else if (page === "overview")
+    content = (
+      <OverviewPage
+        tickets={tickets}
+        members={members}
+        onSelect={(ticket) => setSelectedId(ticket.id)}
+        onNavigate={setPage}
       />
     );
   else if (page === "tickets")
@@ -4337,7 +4997,15 @@ export default function App() {
         onOpenInvite={() => setInviting(true)}
       />
     );
-  else content = <FilesPage tickets={tickets} />;
+  else
+    content = (
+      <FilesPage
+        tickets={tickets}
+        filePreviews={filePreviews}
+        onViewFile={(name, ticket) => setPreviewFile({ name, ticket })}
+        onSelectTicket={(ticket) => setSelectedId(ticket.id)}
+      />
+    );
   return (
     <div className="app-shell">
       <Sidebar
@@ -4380,6 +5048,9 @@ export default function App() {
           currentUser={currentUser}
           onClose={() => setSelectedId(null)}
           onUpdate={updateTicket}
+          filePreviews={filePreviews}
+          onViewFile={(name, ticket) => setPreviewFile({ name, ticket })}
+          onUploadFiles={registerUploadedFiles}
         />
       )}
       {creating && (
@@ -4388,6 +5059,7 @@ export default function App() {
           onClose={() => setCreating(false)}
           nextId={nextId}
           defaultAssigneeId={creatingAssignedToMe ? currentUser.id : undefined}
+          onUploadFiles={registerUploadedFiles}
           onCreate={(ticket) => {
             setTickets((items) => [ticket, ...items]);
             setNotifications((current) => [
@@ -4407,6 +5079,15 @@ export default function App() {
             setCreating(false);
             setSelectedId(ticket.id);
           }}
+        />
+      )}
+      {previewFile && (
+        <FilePreviewModal
+          name={previewFile.name}
+          ticket={previewFile.ticket}
+          meta={filePreviews[previewFile.name]}
+          onClose={() => setPreviewFile(null)}
+          onOpenTicket={(ticket) => setSelectedId(ticket.id)}
         />
       )}
       {inviting && (
