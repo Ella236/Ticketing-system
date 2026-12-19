@@ -82,6 +82,14 @@ import {
   Settings as SettingsIcon,
   Tags as TagsIcon,
   Trash2,
+  ArrowLeft,
+  BookOpen,
+  Bookmark,
+  Keyboard,
+  Link2,
+  ThumbsDown,
+  ThumbsUp,
+  Zap,
 } from "lucide-react";
 
 type ThemeMode = "light" | "dark" | "system";
@@ -154,6 +162,8 @@ type Ticket = {
   subtasks?: Subtask[];
   watchers?: string[];
   timeLogged?: number;
+  links?: TicketLink[];
+  rating?: number;
 };
 
 type Subtask = { id: string; text: string; done: boolean };
@@ -162,6 +172,37 @@ type WorkspaceSettings = {
   sla: Record<Priority, number>;
   replies: CannedReply[];
   tags: string[];
+  rules: Rule[];
+  views: SavedView[];
+};
+type LinkKind = "Related to" | "Blocks" | "Duplicate of";
+type TicketLink = { id: string; kind: LinkKind };
+type Rule = {
+  id: string;
+  field: "module" | "category" | "priority";
+  value: string;
+  action: "assign" | "priority" | "tag";
+  target: string;
+  enabled: boolean;
+};
+type SavedView = {
+  id: string;
+  name: string;
+  status: "All" | Status;
+  priority: string;
+  assignee: string;
+  module: string;
+  tag: string;
+};
+type Article = {
+  id: string;
+  title: string;
+  category: string;
+  body: string;
+  updatedAt: string;
+  authorId: string;
+  helpful: number;
+  unhelpful: number;
 };
 
 const USERS: User[] = [
@@ -624,7 +665,146 @@ const DEFAULT_SETTINGS: WorkspaceSettings = {
     },
   ],
   tags: ["access", "compliance", "customer-impact", "export", "mobile", "performance", "regression"],
+  rules: [
+    {
+      id: "a1",
+      field: "priority",
+      value: "Critical",
+      action: "tag",
+      target: "customer-impact",
+      enabled: true,
+    },
+    {
+      id: "a2",
+      field: "category",
+      value: "Access / Login",
+      action: "priority",
+      target: "High",
+      enabled: true,
+    },
+  ],
+  views: [],
 };
+
+const LINK_KINDS: LinkKind[] = ["Related to", "Blocks", "Duplicate of"];
+const LINK_INVERSE: Record<LinkKind, string> = {
+  "Related to": "Related to",
+  Blocks: "Blocked by",
+  "Duplicate of": "Duplicated by",
+};
+const RULE_FIELDS: Record<Rule["field"], string> = {
+  module: "Module",
+  category: "Category",
+  priority: "Priority",
+};
+const RULE_ACTIONS: Record<Rule["action"], string> = {
+  assign: "Assign to",
+  priority: "Set priority to",
+  tag: "Add tag",
+};
+const ruleTargetLabel = (rule: Pick<Rule, "action" | "target">) =>
+  rule.action === "assign"
+    ? (USERS.find((user) => user.id === rule.target)?.name ?? "a removed member")
+    : rule.target;
+
+// Runs the enabled automation rules against a newly created ticket.
+function applyRules(ticket: Ticket, rules: Rule[]): Ticket {
+  let next = ticket;
+  for (const rule of rules) {
+    if (!rule.enabled || next[rule.field] !== rule.value) continue;
+    if (rule.action === "assign") {
+      if (next.assigneeId || !USERS.some((user) => user.id === rule.target)) continue;
+      next = {
+        ...next,
+        assigneeId: rule.target,
+        status: next.status === "New" ? "Assigned" : next.status,
+      };
+    } else if (rule.action === "priority") {
+      if (next.priority === rule.target) continue;
+      next = { ...next, priority: rule.target as Priority };
+    } else {
+      if ((next.tags ?? []).includes(rule.target)) continue;
+      next = { ...next, tags: [...(next.tags ?? []), rule.target] };
+    }
+    next = {
+      ...next,
+      history: [
+        ...next.history,
+        makeHistory(
+          next.reporterId,
+          `triggered an automation: ${RULE_ACTIONS[rule.action].toLowerCase()} ${ruleTargetLabel(rule)}`,
+          rule.action === "assign" ? "assignment" : "status",
+          0,
+        ),
+      ],
+    };
+  }
+  return next;
+}
+
+const ARTICLE_CATEGORIES = ["Getting started", "Access & accounts", "Troubleshooting", "Policies"];
+const SEED_ARTICLES: Article[] = [
+  {
+    id: "kb1",
+    title: "How to write a ticket that gets resolved quickly",
+    category: "Getting started",
+    body: "Start with a title that names the screen and the problem, for example “Loan approval: disbursement date not saved”.\n\nIn the description, say what you did, what you expected and what happened instead. Add the account or member number affected and attach a screenshot.\n\nPick the priority honestly. Critical is for issues that stop members from transacting; most requests are Medium.",
+    updatedAt: "2026-11-18T09:00:00.000Z",
+    authorId: "u1",
+    helpful: 14,
+    unhelpful: 1,
+  },
+  {
+    id: "kb2",
+    title: "Resetting a locked portal account",
+    category: "Access & accounts",
+    body: "Accounts lock after five failed sign-in attempts. An admin can unlock the account from User Management by opening the profile and choosing Unlock.\n\nIf the user has also forgotten their password, send a reset link from the same screen. The link expires after 30 minutes.\n\nIf the account locks again straight away, check whether a saved password on another device is still retrying.",
+    updatedAt: "2026-12-02T14:30:00.000Z",
+    authorId: "u2",
+    helpful: 22,
+    unhelpful: 2,
+  },
+  {
+    id: "kb3",
+    title: "Report exports fail or time out",
+    category: "Troubleshooting",
+    body: "Large exports can time out when the date range covers more than twelve months. Narrow the range and export in two parts.\n\nIf the export fails immediately, confirm the user has the Reports permission for that module.\n\nStill failing? Raise a ticket tagged “export” and include the report name, the date range and the time of the attempt.",
+    updatedAt: "2026-12-06T11:15:00.000Z",
+    authorId: "u2",
+    helpful: 9,
+    unhelpful: 0,
+  },
+  {
+    id: "kb4",
+    title: "Mobile banking OTP not arriving",
+    category: "Troubleshooting",
+    body: "First confirm the mobile number on the member profile is correct and includes the country code.\n\nOTP messages are valid for three minutes. If messages arrive late, ask the member to request a new code rather than reuse the old one.\n\nWhen several members report the same delay, raise one Critical ticket and link the others to it as duplicates.",
+    updatedAt: "2026-12-08T08:45:00.000Z",
+    authorId: "u1",
+    helpful: 17,
+    unhelpful: 3,
+  },
+  {
+    id: "kb5",
+    title: "Priorities and resolution targets",
+    category: "Policies",
+    body: "Every ticket gets a due date from its priority when it is created. Admins set the targets under Settings, SLA targets.\n\nPutting a ticket On Hold pauses the target. Always give a reason so the reporter knows what the team is waiting for.\n\nA ticket counts as late once the due date passes and it is not Resolved or Closed.",
+    updatedAt: "2026-11-25T16:00:00.000Z",
+    authorId: "u1",
+    helpful: 11,
+    unhelpful: 1,
+  },
+  {
+    id: "kb6",
+    title: "Who can see internal notes",
+    category: "Policies",
+    body: "Internal notes are visible to admins and agents only. Reporters never see them, in the ticket or in notifications.\n\nUse internal notes for diagnostics, vendor conversations and anything that names another member’s data.\n\nRegular comments are visible to everyone on the ticket, including watchers.",
+    updatedAt: "2026-11-30T10:20:00.000Z",
+    authorId: "u2",
+    helpful: 6,
+    unhelpful: 0,
+  },
+];
 
 const TAG_COLORS = ["#8b3ff0", "#1677e6", "#0e9bb5", "#12a150", "#d48806", "#f0700a", "#e5342b"];
 const tagColor = (tag: string) =>
@@ -699,6 +879,7 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
       { id: "reports", label: "Reports", icon: FileText },
       { id: "activity", label: "Activity", icon: Activity },
       { id: "files", label: "Files", icon: Folder },
+      { id: "knowledge", label: "Knowledge base", icon: BookOpen },
     ],
   },
   {
@@ -729,6 +910,7 @@ const PAGE_SEARCH: Record<string, { placeholder: string; jump?: boolean }> = {
   users: { placeholder: "Search people" },
   files: { placeholder: "Search files" },
   settings: { placeholder: "Search tickets", jump: true },
+  knowledge: { placeholder: "Search articles" },
 };
 
 function useLocalTickets() {
@@ -2066,6 +2248,9 @@ function TicketsPage({
   initialMode = "all",
   query,
   tagOptions,
+  views,
+  onSaveView,
+  onDeleteView,
 }: {
   tickets: Ticket[];
   setTickets: React.Dispatch<React.SetStateAction<Ticket[]>>;
@@ -2074,6 +2259,9 @@ function TicketsPage({
   initialMode?: "all" | "mine" | "favorites";
   query: string;
   tagOptions: string[];
+  views: SavedView[];
+  onSaveView: (view: SavedView) => void;
+  onDeleteView: (id: string) => void;
 }) {
   const [view, setView] = useState<"list" | "board">("list");
   const [status, setStatus] = useState<"All" | Status>("All");
@@ -2087,6 +2275,20 @@ function TicketsPage({
   const activeFilters = [priority, assignee, moduleFilter, tagFilter].filter(
     (value) => value !== "All",
   ).length;
+  const [viewName, setViewName] = useState("");
+  const applyView = (view: SavedView) => {
+    setStatus(view.status);
+    setPriority(view.priority);
+    setAssignee(initialMode === "mine" ? "All" : view.assignee);
+    setModuleFilter(view.module);
+    setTagFilter(view.tag);
+  };
+  const isCurrentView = (view: SavedView) =>
+    view.status === status &&
+    view.priority === priority &&
+    view.assignee === assignee &&
+    view.module === moduleFilter &&
+    view.tag === tagFilter;
   const clearFilters = () => {
     setPriority("All");
     setAssignee("All");
@@ -2220,7 +2422,7 @@ function TicketsPage({
     );
   return (
     <div className="page tickets-page">
-      <div className="tabbar">
+      <div className={`tabbar ${pickedShown.length > 0 ? "has-selection" : ""}`}>
         <Tabs
           value={status}
           onChange={setStatus}
@@ -2295,6 +2497,47 @@ function TicketsPage({
                   ))}
                 </select>
               </label>
+              <label className="select-control">
+                <CircleDot size={15} />
+                <select
+                  value=""
+                  aria-label="Set status of selected tickets"
+                  onChange={(event) => {
+                    const next = event.target.value as Status | "";
+                    if (!next) return;
+                    bulkUpdate((ticket) =>
+                      ticket.status === next
+                        ? ticket
+                        : {
+                            ...ticket,
+                            status: next,
+                            holdReason:
+                              next === "On Hold"
+                                ? (ticket.holdReason ?? "Put on hold in a bulk update.")
+                                : ticket.holdReason,
+                            resolution:
+                              next === "Resolved" || next === "Closed"
+                                ? (ticket.resolution ?? "Resolved in a bulk update.")
+                                : ticket.resolution,
+                            history: [
+                              ...ticket.history,
+                              makeHistory(
+                                currentUser.id,
+                                `moved the ticket from ${ticket.status} to ${next}`,
+                                "status",
+                                0,
+                              ),
+                            ],
+                          },
+                    );
+                  }}
+                >
+                  <option value="">Set status</option>
+                  {STATUSES.map((item) => (
+                    <option key={item}>{item}</option>
+                  ))}
+                </select>
+              </label>
               <button className="button" onClick={favoritePicked}>
                 <Star size={15} /> {allPickedFavorite ? "Unfavorite" : "Favorite"}
               </button>
@@ -2342,6 +2585,25 @@ function TicketsPage({
           )}
         </div>
       </div>
+      {views.length > 0 && (
+        <div className="view-chips">
+          <span className="view-chips-label">
+            <Bookmark size={14} /> Saved views
+          </span>
+          {views.map((view) => (
+            <span className={`view-chip ${isCurrentView(view) ? "active" : ""}`} key={view.id}>
+              <button onClick={() => applyView(view)}>{view.name}</button>
+              <button
+                aria-label={`Delete saved view ${view.name}`}
+                title="Delete this view"
+                onClick={() => onDeleteView(view.id)}
+              >
+                <X size={12} />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
       {filtersOpen && (
         <div className="filterbar">
           <label className="select-control">
@@ -2405,6 +2667,38 @@ function TicketsPage({
             <button className="text-button" onClick={clearFilters}>
               <X size={14} /> Clear filters
             </button>
+          )}
+          {(activeFilters > 0 || status !== "All") && (
+            <form
+              className="view-save"
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (!viewName.trim()) return;
+                onSaveView({
+                  id: crypto.randomUUID(),
+                  name: viewName.trim(),
+                  status,
+                  priority,
+                  assignee,
+                  module: moduleFilter,
+                  tag: tagFilter,
+                });
+                setViewName("");
+              }}
+            >
+              <label className="select-control tag-input">
+                <Bookmark size={15} />
+                <input
+                  value={viewName}
+                  onChange={(event) => setViewName(event.target.value)}
+                  placeholder="Name this view"
+                  aria-label="Name for the saved view"
+                />
+              </label>
+              <button className="button" disabled={!viewName.trim()}>
+                Save view
+              </button>
+            </form>
           )}
           <span className="result-count">
             {filtered.length} {filtered.length === 1 ? "ticket" : "tickets"}
@@ -4161,7 +4455,11 @@ function TicketDetail({
   settings,
   onDuplicate,
   onDelete,
+  tickets,
+  onOpen,
 }: {
+  tickets: Ticket[];
+  onOpen: (id: string) => void;
   ticket: Ticket;
   currentUser: User;
   onClose: () => void;
@@ -4184,6 +4482,29 @@ function TicketDetail({
   const [resolution, setResolution] = useState(ticket.resolution ?? "");
   const canManage = currentUser.role === "Admin";
   const canWork = currentUser.role !== "Reporter";
+  const [linkKind, setLinkKind] = useState<LinkKind>("Related to");
+  const [linkTarget, setLinkTarget] = useState("");
+  const linkRows = [
+    ...(ticket.links ?? []).map((link) => ({
+      key: `out-${link.kind}-${link.id}`,
+      label: link.kind as string,
+      other: tickets.find((item) => item.id === link.id),
+      own: link,
+    })),
+    ...tickets.flatMap((item) =>
+      (item.links ?? [])
+        .filter((link) => link.id === ticket.id)
+        .map((link) => ({
+          key: `in-${link.kind}-${item.id}`,
+          label: LINK_INVERSE[link.kind],
+          other: item as Ticket | undefined,
+          own: undefined as TicketLink | undefined,
+        })),
+    ),
+  ].filter((row) => row.other);
+  const linkable = tickets.filter(
+    (item) => item.id !== ticket.id && !(ticket.links ?? []).some((link) => link.id === item.id),
+  );
   const updateStatus = (status: Status) => {
     let holdReason = ticket.holdReason;
     if (status === "On Hold" && !holdReason) {
@@ -4657,6 +4978,95 @@ function TicketDetail({
                 </div>
                 <div className="detail-section">
                   <div className="detail-section-head">
+                    <Link2 size={16} strokeWidth={1.75} /> Linked tickets
+                    {linkRows.length > 0 && <em>{linkRows.length}</em>}
+                  </div>
+                  {linkRows.length > 0 && (
+                    <div className="link-list">
+                      {linkRows.map((row) => (
+                        <div className="link-row" key={row.key}>
+                          <span className="link-kind">{row.label}</span>
+                          <button className="link-open" onClick={() => onOpen(row.other!.id)}>
+                            <span className="ticket-ref">{row.other!.id}</span>
+                            <span>{row.other!.title}</span>
+                          </button>
+                          <StatusBadge status={row.other!.status} />
+                          {row.own && canWork && (
+                            <button
+                              className="icon-button"
+                              aria-label={`Remove link to ${row.other!.id}`}
+                              title="Remove link"
+                              onClick={() =>
+                                onUpdate({
+                                  ...ticket,
+                                  links: (ticket.links ?? []).filter((link) => link !== row.own),
+                                })
+                              }
+                            >
+                              <X size={14} />
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {canWork ? (
+                    <form
+                      className="link-add"
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        if (!linkTarget) return;
+                        onUpdate({
+                          ...ticket,
+                          links: [...(ticket.links ?? []), { id: linkTarget, kind: linkKind }],
+                          history: [
+                            ...ticket.history,
+                            makeHistory(
+                              currentUser.id,
+                              `linked this ticket: ${linkKind.toLowerCase()} ${linkTarget}`,
+                              "status",
+                              0,
+                            ),
+                          ],
+                        });
+                        setLinkTarget("");
+                      }}
+                    >
+                      <label className="select-control">
+                        <select
+                          value={linkKind}
+                          aria-label="Link type"
+                          onChange={(event) => setLinkKind(event.target.value as LinkKind)}
+                        >
+                          {LINK_KINDS.map((kind) => (
+                            <option key={kind}>{kind}</option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="select-control link-target">
+                        <select
+                          value={linkTarget}
+                          aria-label="Ticket to link"
+                          onChange={(event) => setLinkTarget(event.target.value)}
+                        >
+                          <option value="">Choose a ticket</option>
+                          {linkable.map((item) => (
+                            <option value={item.id} key={item.id}>
+                              {item.id} · {item.title}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <button className="button" disabled={!linkTarget}>
+                        <Plus size={15} /> Link
+                      </button>
+                    </form>
+                  ) : (
+                    linkRows.length === 0 && <p className="section-empty">No linked tickets.</p>
+                  )}
+                </div>
+                <div className="detail-section">
+                  <div className="detail-section-head">
                     <Workflow size={16} strokeWidth={1.75} /> Workflow
                   </div>
                   <div className="workflow-stepper">
@@ -4702,6 +5112,40 @@ function TicketDetail({
                   >
                     <Check size={15} /> Save summary
                   </button>
+                )}
+                {["Resolved", "Closed"].includes(ticket.status) && (
+                  <div className="csat">
+                    <span>How well was this ticket handled?</span>
+                    <div className="csat-stars" role="group" aria-label="Satisfaction rating">
+                      {[1, 2, 3, 4, 5].map((value) => (
+                        <button
+                          type="button"
+                          key={value}
+                          className={value <= (ticket.rating ?? 0) ? "on" : ""}
+                          aria-label={`Rate ${value} of 5`}
+                          aria-pressed={ticket.rating === value}
+                          onClick={() =>
+                            onUpdate({
+                              ...ticket,
+                              rating: value,
+                              history: [
+                                ...ticket.history,
+                                makeHistory(
+                                  currentUser.id,
+                                  `rated the resolution ${value} of 5`,
+                                  "status",
+                                  0,
+                                ),
+                              ],
+                            })
+                          }
+                        >
+                          <Star size={18} strokeWidth={1.75} />
+                        </button>
+                      ))}
+                    </div>
+                    <em>{ticket.rating ? `${ticket.rating} of 5` : "Not rated yet"}</em>
+                  </div>
                 )}
               </div>
             )}
@@ -5904,7 +6348,7 @@ function ReportsPage({
   );
 }
 
-type SettingsTab = "SLA targets" | "Canned replies" | "Tags";
+type SettingsTab = "SLA targets" | "Canned replies" | "Tags" | "Automations";
 
 function SettingsPage({
   settings,
@@ -5921,6 +6365,42 @@ function SettingsPage({
   const [replyTitle, setReplyTitle] = useState("");
   const [replyBody, setReplyBody] = useState("");
   const [newTag, setNewTag] = useState("");
+  const [ruleField, setRuleField] = useState<Rule["field"]>("module");
+  const [ruleValue, setRuleValue] = useState("");
+  const [ruleAction, setRuleAction] = useState<Rule["action"]>("assign");
+  const [ruleTarget, setRuleTarget] = useState("");
+  const ruleValues =
+    ruleField === "module" ? MODULES : ruleField === "category" ? CATEGORIES : PRIORITIES;
+  const ruleTargets =
+    ruleAction === "assign"
+      ? USERS.filter((user) => user.role !== "Reporter").map((user) => ({
+          value: user.id,
+          label: user.name,
+        }))
+      : (ruleAction === "priority" ? PRIORITIES : settings.tags).map((item) => ({
+          value: item,
+          label: item,
+        }));
+  const addRule = (event: FormEvent) => {
+    event.preventDefault();
+    if (!ruleValue || !ruleTarget) return;
+    setSettings((current) => ({
+      ...current,
+      rules: [
+        ...current.rules,
+        {
+          id: crypto.randomUUID(),
+          field: ruleField,
+          value: ruleValue,
+          action: ruleAction,
+          target: ruleTarget,
+          enabled: true,
+        },
+      ],
+    }));
+    setRuleValue("");
+    setRuleTarget("");
+  };
   const open = tickets.filter((ticket) => !["Resolved", "Closed"].includes(ticket.status));
   const late = tickets.filter(isOverdue);
   const cleanTag = newTag.trim().toLowerCase().replace(/\s+/g, "-");
@@ -5958,6 +6438,12 @@ function SettingsPage({
               count: settings.replies.length,
             },
             { id: "Tags" as const, label: "Tags", icon: TagsIcon, count: settings.tags.length },
+            {
+              id: "Automations" as const,
+              label: "Automations",
+              icon: Zap,
+              count: settings.rules.length,
+            },
           ]}
         />
         <div className="tabbar-actions">
@@ -5965,7 +6451,7 @@ function SettingsPage({
             <button
               className="button"
               onClick={() => {
-                if (window.confirm("Reset SLA targets, canned replies and tags to the defaults?"))
+                if (window.confirm("Reset SLA targets, canned replies, tags and automations to the defaults? Saved views are removed too."))
                   setSettings(DEFAULT_SETTINGS);
               }}
             >
@@ -6218,6 +6704,470 @@ function SettingsPage({
           </div>
         </>
       )}
+      {tab === "Automations" && (
+        <>
+          {canEdit && (
+            <form className="filterbar rule-form" onSubmit={addRule}>
+              <span className="rule-word">When</span>
+              <label className="select-control">
+                <select
+                  value={ruleField}
+                  aria-label="Rule field"
+                  onChange={(event) => {
+                    setRuleField(event.target.value as Rule["field"]);
+                    setRuleValue("");
+                  }}
+                >
+                  {(Object.keys(RULE_FIELDS) as Rule["field"][]).map((key) => (
+                    <option value={key} key={key}>
+                      {RULE_FIELDS[key]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <span className="rule-word">is</span>
+              <label className="select-control">
+                <select
+                  value={ruleValue}
+                  aria-label="Rule value"
+                  onChange={(event) => setRuleValue(event.target.value)}
+                >
+                  <option value="">Choose</option>
+                  {ruleValues.map((item) => (
+                    <option key={item}>{item}</option>
+                  ))}
+                </select>
+              </label>
+              <span className="rule-word">then</span>
+              <label className="select-control">
+                <select
+                  value={ruleAction}
+                  aria-label="Rule action"
+                  onChange={(event) => {
+                    setRuleAction(event.target.value as Rule["action"]);
+                    setRuleTarget("");
+                  }}
+                >
+                  {(Object.keys(RULE_ACTIONS) as Rule["action"][]).map((key) => (
+                    <option value={key} key={key}>
+                      {RULE_ACTIONS[key].toLowerCase()}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="select-control">
+                <select
+                  value={ruleTarget}
+                  aria-label="Rule target"
+                  onChange={(event) => setRuleTarget(event.target.value)}
+                >
+                  <option value="">Choose</option>
+                  {ruleTargets.map((item) => (
+                    <option value={item.value} key={item.value}>
+                      {item.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button className="button" disabled={!ruleValue || !ruleTarget}>
+                <Plus size={15} /> Add rule
+              </button>
+            </form>
+          )}
+          <div className="table-wrap">
+            <table className="data-table settings-table">
+              <thead>
+                <tr>
+                  <th className="col-num" />
+                  <th>
+                    <Zap size={15} />
+                    When a new ticket has
+                  </th>
+                  <th>
+                    <ArrowUpRight size={15} />
+                    Then
+                  </th>
+                  <th>
+                    <CircleDot size={15} />
+                    Enabled
+                  </th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {settings.rules.map((rule, index) => (
+                  <tr key={rule.id} className={rule.enabled ? "" : "rule-off"}>
+                    <td className="col-num">{index + 1}</td>
+                    <td>
+                      <span className="muted-inline">{RULE_FIELDS[rule.field]} is</span>{" "}
+                      {rule.value}
+                    </td>
+                    <td>
+                      <span className="muted-inline">{RULE_ACTIONS[rule.action]}</span>{" "}
+                      {ruleTargetLabel(rule)}
+                    </td>
+                    <td>
+                      {canEdit ? (
+                        <CheckBox
+                          checked={rule.enabled}
+                          label={`${rule.enabled ? "Disable" : "Enable"} rule ${index + 1}`}
+                          onChange={() =>
+                            setSettings((current) => ({
+                              ...current,
+                              rules: current.rules.map((item) =>
+                                item.id === rule.id ? { ...item, enabled: !item.enabled } : item,
+                              ),
+                            }))
+                          }
+                        />
+                      ) : (
+                        <span className="muted-cell">{rule.enabled ? "On" : "Off"}</span>
+                      )}
+                    </td>
+                    <td className="col-actions">
+                      {canEdit && (
+                        <button
+                          className="icon-button"
+                          aria-label={`Delete rule ${index + 1}`}
+                          title="Delete rule"
+                          onClick={() =>
+                            setSettings((current) => ({
+                              ...current,
+                              rules: current.rules.filter((item) => item.id !== rule.id),
+                            }))
+                          }
+                        >
+                          <Trash2 size={15} />
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {settings.rules.length === 0 && (
+              <EmptyState
+                title="No automations yet"
+                text="Rules run when a ticket is created, for example assigning Loan tickets to one agent."
+                icon={Zap}
+              />
+            )}
+          </div>
+          <p className="timeline-hint">
+            Rules run once, when a ticket is created. An assign rule never replaces an assignee the
+            reporter already chose.
+          </p>
+        </>
+      )}
+    </div>
+  );
+}
+
+function KnowledgePage({
+  articles,
+  setArticles,
+  canEdit,
+  currentUser,
+  query,
+}: {
+  articles: Article[];
+  setArticles: React.Dispatch<React.SetStateAction<Article[]>>;
+  canEdit: boolean;
+  currentUser: User;
+  query: string;
+}) {
+  const [category, setCategory] = useState("All");
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [draft, setDraft] = useState<Article | null>(null);
+  const [voted, setVoted] = useState<Record<string, "up" | "down">>({});
+  const article = articles.find((item) => item.id === openId);
+  const dateLabel = (value: string) =>
+    new Date(value).toLocaleDateString(undefined, {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+    });
+  const shown = articles.filter(
+    (item) =>
+      (category === "All" || item.category === category) &&
+      `${item.title} ${item.category} ${item.body}`.toLowerCase().includes(query.toLowerCase()),
+  );
+  const startNew = () =>
+    setDraft({
+      id: "",
+      title: "",
+      category: category === "All" ? ARTICLE_CATEGORIES[0] : category,
+      body: "",
+      updatedAt: "",
+      authorId: currentUser.id,
+      helpful: 0,
+      unhelpful: 0,
+    });
+  const saveDraft = (event: FormEvent) => {
+    event.preventDefault();
+    if (!draft || !draft.title.trim() || !draft.body.trim()) return;
+    const saved: Article = {
+      ...draft,
+      id: draft.id || crypto.randomUUID(),
+      title: draft.title.trim(),
+      body: draft.body.trim(),
+      updatedAt: new Date().toISOString(),
+    };
+    setArticles((current) =>
+      draft.id ? current.map((item) => (item.id === draft.id ? saved : item)) : [saved, ...current],
+    );
+    setDraft(null);
+    setOpenId(saved.id);
+  };
+  const vote = (id: string, direction: "up" | "down") => {
+    if (voted[id]) return;
+    setVoted((current) => ({ ...current, [id]: direction }));
+    setArticles((current) =>
+      current.map((item) =>
+        item.id === id
+          ? {
+              ...item,
+              helpful: item.helpful + (direction === "up" ? 1 : 0),
+              unhelpful: item.unhelpful + (direction === "down" ? 1 : 0),
+            }
+          : item,
+      ),
+    );
+  };
+
+  if (draft)
+    return (
+      <div className="page knowledge-page">
+        <div className="tabbar">
+          <div className="tabbar-lead">
+            <button className="button" onClick={() => setDraft(null)}>
+              <ArrowLeft size={15} /> Cancel
+            </button>
+          </div>
+        </div>
+        <form className="kb-form" onSubmit={saveDraft}>
+          <h2>{draft.id ? "Edit article" : "New article"}</h2>
+          <label>
+            Title
+            <input
+              autoFocus
+              value={draft.title}
+              onChange={(event) => setDraft({ ...draft, title: event.target.value })}
+              placeholder="What question does this answer?"
+            />
+          </label>
+          <label>
+            Category
+            <select
+              value={draft.category}
+              onChange={(event) => setDraft({ ...draft, category: event.target.value })}
+            >
+              {ARTICLE_CATEGORIES.map((item) => (
+                <option key={item}>{item}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Article
+            <textarea
+              value={draft.body}
+              onChange={(event) => setDraft({ ...draft, body: event.target.value })}
+              placeholder="Leave an empty line between paragraphs."
+            />
+          </label>
+          <footer>
+            <button className="button button-primary" disabled={!draft.title.trim() || !draft.body.trim()}>
+              <Check size={15} /> {draft.id ? "Save changes" : "Publish article"}
+            </button>
+          </footer>
+        </form>
+      </div>
+    );
+
+  if (article)
+    return (
+      <div className="page knowledge-page">
+        <div className="tabbar">
+          <div className="tabbar-lead">
+            <button className="button" onClick={() => setOpenId(null)}>
+              <ArrowLeft size={15} /> All articles
+            </button>
+          </div>
+          {canEdit && (
+            <div className="tabbar-actions">
+              <button className="button" onClick={() => setDraft(article)}>
+                <Pencil size={15} /> Edit
+              </button>
+              <button
+                className="icon-button bordered danger"
+                aria-label="Delete article"
+                title="Delete article"
+                onClick={() => {
+                  if (!window.confirm(`Delete “${article.title}”? This cannot be undone.`)) return;
+                  setArticles((current) => current.filter((item) => item.id !== article.id));
+                  setOpenId(null);
+                }}
+              >
+                <Trash2 size={15} />
+              </button>
+            </div>
+          )}
+        </div>
+        <article className="kb-article">
+          <span className="kb-category">{article.category}</span>
+          <h2>{article.title}</h2>
+          <p className="kb-meta">
+            Updated {dateLabel(article.updatedAt)} by{" "}
+            {userById(article.authorId)?.name ?? "a former member"}
+          </p>
+          {article.body.split(/\n\s*\n/).map((paragraph, index) => (
+            <p key={index}>{paragraph}</p>
+          ))}
+          <div className="kb-feedback">
+            <span>{voted[article.id] ? "Thanks for the feedback." : "Was this article helpful?"}</span>
+            <button
+              className={`button ${voted[article.id] === "up" ? "is-active" : ""}`}
+              disabled={Boolean(voted[article.id])}
+              onClick={() => vote(article.id, "up")}
+            >
+              <ThumbsUp size={15} /> Yes · {article.helpful}
+            </button>
+            <button
+              className={`button ${voted[article.id] === "down" ? "is-active" : ""}`}
+              disabled={Boolean(voted[article.id])}
+              onClick={() => vote(article.id, "down")}
+            >
+              <ThumbsDown size={15} /> No · {article.unhelpful}
+            </button>
+          </div>
+        </article>
+      </div>
+    );
+
+  return (
+    <div className="page knowledge-page">
+      <div className="tabbar">
+        <Tabs
+          value={category}
+          onChange={setCategory}
+          items={[
+            { id: "All", label: "All", count: articles.length },
+            ...ARTICLE_CATEGORIES.map((item) => ({
+              id: item,
+              label: item,
+              count: articles.filter((entry) => entry.category === item).length,
+            })),
+          ]}
+        />
+        {canEdit && (
+          <div className="tabbar-actions">
+            <button className="button" onClick={startNew}>
+              <Plus size={15} /> New article
+            </button>
+          </div>
+        )}
+      </div>
+      <div className="table-wrap">
+        <table className="data-table">
+          <thead>
+            <tr>
+              <th className="col-num" />
+              <th>
+                <BookOpen size={15} />
+                Article
+              </th>
+              <th>
+                <Folder size={15} />
+                Category
+              </th>
+              <th>
+                <Clock3 size={15} />
+                Updated
+              </th>
+              <th>
+                <ThumbsUp size={15} />
+                Helpful
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {shown.map((item, index) => (
+              <tr key={item.id} onClick={() => setOpenId(item.id)} className="clickable-row">
+                <td className="col-num">{index + 1}</td>
+                <td>
+                  <button className="kb-title" onClick={() => setOpenId(item.id)}>
+                    {item.title}
+                  </button>
+                </td>
+                <td className="muted-cell">{item.category}</td>
+                <td className="muted-cell">{dateLabel(item.updatedAt)}</td>
+                <td className="muted-cell">
+                  {item.helpful + item.unhelpful > 0
+                    ? `${Math.round((item.helpful / (item.helpful + item.unhelpful)) * 100)}% of ${item.helpful + item.unhelpful}`
+                    : "No votes"}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {shown.length === 0 && (
+          <EmptyState
+            title="No articles found"
+            text={query ? "Try a different search term or category." : "Nothing in this category yet."}
+            icon={BookOpen}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+const SHORTCUTS: [string, string[]][] = [
+  ["Create a ticket", ["C"]],
+  ["Search", ["/"]],
+  ["Search from anywhere", ["⌘", "K"]],
+  ["Go to Home", ["G", "H"]],
+  ["Go to All tickets", ["G", "T"]],
+  ["Go to Inbox", ["G", "I"]],
+  ["Go to Knowledge base", ["G", "K"]],
+  ["Show this list", ["?"]],
+  ["Close a dialog or ticket", ["Esc"]],
+];
+
+function ShortcutsModal({ onClose }: { onClose: () => void }) {
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div
+        className="invite-modal shortcuts-modal"
+        role="dialog"
+        aria-label="Keyboard shortcuts"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <header>
+          <div>
+            <span>HELP</span>
+            <h2>Keyboard shortcuts</h2>
+          </div>
+          <button type="button" className="icon-button" onClick={onClose} aria-label="Close">
+            <X size={19} />
+          </button>
+        </header>
+        <div className="shortcut-list">
+          {SHORTCUTS.map(([label, keys]) => (
+            <div className="shortcut-row" key={label}>
+              <span>{label}</span>
+              <span>
+                {keys.map((key) => (
+                  <kbd key={key}>{key}</kbd>
+                ))}
+              </span>
+            </div>
+          ))}
+        </div>
+        <p className="shortcut-note">
+          <Keyboard size={14} /> Shortcuts are ignored while you are typing in a field.
+        </p>
+      </div>
     </div>
   );
 }
@@ -6331,6 +7281,17 @@ export default function App() {
     }
   });
   useEffect(() => localStorage.setItem("issudesk-settings", JSON.stringify(settings)), [settings]);
+  const [articles, setArticles] = useState<Article[]>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem("issudesk-articles") ?? "null");
+      return Array.isArray(saved) ? saved : SEED_ARTICLES;
+    } catch {
+      return SEED_ARTICLES;
+    }
+  });
+  useEffect(() => localStorage.setItem("issudesk-articles", JSON.stringify(articles)), [articles]);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const pendingGo = useRef(0);
   const [search, setSearch] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
   const [collapsed, setCollapsed] = useState(
@@ -6354,6 +7315,44 @@ export default function App() {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
         focusSearch();
+        return;
+      }
+      const element = event.target as HTMLElement;
+      if (
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        /^(INPUT|TEXTAREA|SELECT)$/.test(element.tagName) ||
+        element.isContentEditable
+      )
+        return;
+      const key = event.key.toLowerCase();
+      if (event.key === "Escape") {
+        setShortcutsOpen((open) => {
+          if (!open) setSelectedId(null);
+          return false;
+        });
+        return;
+      }
+      if (Date.now() - pendingGo.current < 1200) {
+        pendingGo.current = 0;
+        const target = { h: "home", t: "tickets", i: "inbox", k: "knowledge" }[key];
+        if (target) {
+          event.preventDefault();
+          setSelectedId(null);
+          goTo(target);
+        }
+        return;
+      }
+      if (key === "g") pendingGo.current = Date.now();
+      else if (event.key === "?") setShortcutsOpen(true);
+      else if (event.key === "/") {
+        event.preventDefault();
+        focusSearch();
+      } else if (key === "c") {
+        event.preventDefault();
+        setCreatingAssignedToMe(false);
+        setCreating(true);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -6456,6 +7455,16 @@ export default function App() {
         initialMode={page === "my-tickets" ? "mine" : page === "favorites" ? "favorites" : "all"}
         query={search}
         tagOptions={settings.tags}
+        views={settings.views}
+        onSaveView={(view) =>
+          setSettings((current) => ({ ...current, views: [...current.views, view] }))
+        }
+        onDeleteView={(id) =>
+          setSettings((current) => ({
+            ...current,
+            views: current.views.filter((view) => view.id !== id),
+          }))
+        }
       />
     );
   else if (page === "inbox" || page === "notifications")
@@ -6501,6 +7510,16 @@ export default function App() {
         query={search}
       />
     );
+  else if (page === "knowledge")
+    content = (
+      <KnowledgePage
+        articles={articles}
+        setArticles={setArticles}
+        canEdit={currentUser.role !== "Reporter"}
+        currentUser={currentUser}
+        query={search}
+      />
+    );
   else if (page === "settings")
     content = (
       <SettingsPage
@@ -6542,9 +7561,7 @@ export default function App() {
         }}
         resolvedTheme={resolvedTheme}
         onToggleTheme={() => setThemeMode(resolvedTheme === "dark" ? "light" : "dark")}
-        onHelp={() =>
-          window.alert("IssuDesk help: create a ticket or contact your workspace administrator.")
-        }
+        onHelp={() => setShortcutsOpen(true)}
         currentUser={currentUser}
         setCurrentUser={setUserId}
         members={members}
@@ -6601,6 +7618,8 @@ export default function App() {
           hasPrev={selectedIndex > 0}
           hasNext={selectedIndex >= 0 && selectedIndex < tickets.length - 1}
           settings={settings}
+          tickets={tickets}
+          onOpen={setSelectedId}
           onDuplicate={() => {
             const copy: Ticket = {
               ...selected,
@@ -6638,7 +7657,8 @@ export default function App() {
           defaultAssigneeId={creatingAssignedToMe ? currentUser.id : undefined}
           onUploadFiles={registerUploadedFiles}
           settings={settings}
-          onCreate={(ticket) => {
+          onCreate={(created) => {
+            const ticket = applyRules(created, settings.rules);
             setTickets((items) => [ticket, ...items]);
             setNotifications((current) => [
               {
@@ -6668,6 +7688,7 @@ export default function App() {
           onOpenTicket={(ticket) => setSelectedId(ticket.id)}
         />
       )}
+      {shortcutsOpen && <ShortcutsModal onClose={() => setShortcutsOpen(false)} />}
       {inviting && (
         <InviteMemberModal onClose={() => setInviting(false)} onInvite={inviteMember} />
       )}

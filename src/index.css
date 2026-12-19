@@ -1,4 +1,4 @@
-@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap");
+@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500&display=swap");
 @import "tailwindcss";
 
 /* ───────────────────────── Tokens ───────────────────────── */
@@ -38,7 +38,7 @@
   --sidebar-w: 220px;
   --rail-w: 56px;
   --bar-h: 48px;
-  --row-h: 44px;
+  --row-h: 40px;
 
   color-scheme: light;
 }
@@ -121,10 +121,10 @@
   }
   body {
     font-family: var(--font);
-    font-size: 14px;
-    line-height: 1.45;
+    font-size: 13px;
+    line-height: 20px;
     font-weight: 400;
-    letter-spacing: 0.005em;
+    letter-spacing: 0;
     color: var(--text);
     background: var(--bg);
     -webkit-font-smoothing: antialiased;
@@ -316,7 +316,7 @@
   padding: 0 8px;
   border-radius: var(--radius);
   color: var(--text-2);
-  font-weight: 500;
+  font-weight: 400;
   white-space: nowrap;
 }
 .nav-item svg {
@@ -336,8 +336,8 @@
   border-radius: 6px;
   background: var(--bg-active);
   color: var(--text-2);
-  font-size: 11.5px;
-  font-weight: 500;
+  font-size: 11px;
+  font-weight: 400;
 }
 .nav-item:hover {
   background: var(--bg-muted);
@@ -359,7 +359,7 @@
   width: 100%;
   padding: 16px 8px 6px;
   color: var(--text-3);
-  font-size: 12.5px;
+  font-size: 12px;
 }
 .nav-label svg {
   transition: transform 0.15s;
@@ -401,11 +401,11 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13.5px;
+  font-size: 13px;
 }
 .user-switcher small {
   color: var(--text-3);
-  font-size: 11.5px;
+  font-size: 11px;
 }
 .user-switcher > svg {
   color: var(--text-3);
@@ -489,7 +489,7 @@
   color: var(--text-3);
 }
 .topbar-title h1 {
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 500;
   white-space: nowrap;
   overflow: hidden;
@@ -619,7 +619,7 @@
   background: var(--bg);
   box-shadow: var(--shadow-xs);
   color: var(--text);
-  font-weight: 500;
+  font-weight: 400;
   white-space: nowrap;
   cursor: pointer;
 }
@@ -672,7 +672,7 @@
   background: var(--bg);
   box-shadow: var(--shadow-xs);
   color: var(--text-3);
-  font-weight: 500;
+  font-weight: 400;
   cursor: pointer;
 }
 .select-control select {
@@ -681,7 +681,7 @@
   outline: 0;
   background: none;
   color: var(--text);
-  font-weight: 500;
+  font-weight: 400;
   cursor: pointer;
 }
 .select-control option {
@@ -728,7 +728,7 @@
   padding: 0 7px;
   border-radius: 6px;
   color: var(--text-3);
-  font-weight: 500;
+  font-weight: 400;
 }
 .view-toggle button.active {
   background: var(--bg-active);
@@ -745,7 +745,7 @@
   border-radius: 7px;
   color: var(--text-2);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 400;
 }
 .segmented-tabs button span {
   margin-left: 4px;
@@ -818,7 +818,7 @@
   display: block;
   margin-bottom: 8px;
   color: var(--text-3);
-  font-size: 12.5px;
+  font-size: 12px;
 }
 .theme-mode-group {
   display: grid;
@@ -837,7 +837,7 @@
   border-radius: 6px;
   color: var(--text-3);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 400;
 }
 .theme-mode-group button.active {
   background: var(--bg-active);
@@ -899,7 +899,7 @@
   border: 1px solid transparent;
   border-radius: var(--radius);
   color: var(--text-2);
-  font-weight: 500;
+  font-weight: 400;
   white-space: nowrap;
 }
 .tab svg {
@@ -944,7 +944,7 @@
 }
 .bulk-count {
   color: var(--text-2);
-  font-weight: 500;
+  font-weight: 400;
   white-space: nowrap;
 }
 .filterbar {
@@ -981,7 +981,7 @@
   text-overflow: ellipsis;
 }
 .stat > strong {
-  font-size: 19px;
+  font-size: 18px;
   font-weight: 500;
   line-height: 1.3;
   letter-spacing: 0.01em;
@@ -1021,7 +1021,7 @@
 }
 .data-table td {
   height: var(--row-h);
-  font-weight: 500;
+  font-weight: 400;
 }
 .data-table tbody tr {
   cursor: pointer;
@@ -1115,8 +1115,8 @@
   border-radius: 999px;
   background: color-mix(in srgb, var(--c) 8%, var(--bg));
   color: var(--c);
-  font-size: 12.5px;
-  font-weight: 500;
+  font-size: 12px;
+  font-weight: 400;
   white-space: nowrap;
 }
 .status i {
@@ -1191,7 +1191,7 @@
   background: var(--red);
   color: #fff;
   font-size: 10px;
-  font-weight: 600;
+  font-weight: 500;
 }
 .priority-bars {
   display: inline-flex;
@@ -1233,7 +1233,7 @@
   stroke-width: 1.5;
 }
 .empty-state h3 {
-  font-size: 14px;
+  font-size: 13px;
 }
 .empty-state p {
   max-width: 340px;
@@ -1259,7 +1259,7 @@
 }
 .panel-heading h2,
 .home-panel-head h2 {
-  font-size: 14px;
+  font-size: 13px;
 }
 .panel-heading p {
   color: var(--text-3);
@@ -1346,7 +1346,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-weight: 500;
+  font-weight: 400;
 }
 .home-task-module {
   display: inline-flex;
@@ -1431,7 +1431,7 @@
 }
 .progress-ticket-cell small {
   color: var(--text-3);
-  font-size: 12.5px;
+  font-size: 12px;
 }
 .progress-ticket-icon {
   display: grid;
@@ -1488,7 +1488,7 @@
   gap: 8px;
   padding: 10px 16px 4px;
   color: var(--text-3);
-  font-size: 12.5px;
+  font-size: 12px;
 }
 .deadline-group-title b {
   font-weight: 400;
@@ -1511,7 +1511,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-weight: 500;
+  font-weight: 400;
 }
 .deadlines-more {
   margin: 6px 16px 4px;
@@ -1542,7 +1542,7 @@
   flex: 1;
   min-width: 0;
   color: var(--text-2);
-  font-size: 13.5px;
+  font-size: 13px;
 }
 .home-activity-text b {
   color: var(--text);
@@ -1552,7 +1552,7 @@
 }
 .home-activity-item time {
   color: var(--text-3);
-  font-size: 12.5px;
+  font-size: 12px;
   white-space: nowrap;
 }
 
@@ -1724,7 +1724,7 @@
   align-items: center;
   justify-content: space-between;
   color: var(--text-3);
-  font-size: 12.5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 .ticket-card > div svg {
@@ -1732,7 +1732,7 @@
 }
 .ticket-card h3 {
   margin: 5px 0 3px;
-  font-size: 14px;
+  font-size: 13px;
   line-height: 1.35;
 }
 .ticket-card p {
@@ -1770,7 +1770,7 @@
 .feed-label {
   padding: 20px 20px 10px;
   color: var(--text-2);
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 400;
 }
 .inbox-layout .feed-label {
@@ -1899,7 +1899,7 @@
   border-bottom: 1px solid var(--line);
 }
 .conversation-heading h2 {
-  font-size: 15px;
+  font-size: 14px;
 }
 .conversation-heading p {
   color: var(--text-3);
@@ -2036,12 +2036,12 @@
   display: grid;
   place-items: center;
   color: var(--text-3);
-  font-size: 12.5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 .timeline-days span.today {
   color: var(--accent-text);
-  font-weight: 600;
+  font-weight: 500;
 }
 .timeline-group-row {
   display: flex;
@@ -2054,7 +2054,7 @@
   align-items: center;
   gap: 9px;
   padding: 0 16px;
-  font-weight: 500;
+  font-weight: 400;
 }
 .timeline-group-row b {
   color: var(--text-3);
@@ -2091,7 +2091,7 @@
 }
 .timeline-task > div span {
   color: var(--text-3);
-  font-size: 12.5px;
+  font-size: 12px;
 }
 .task-state {
   display: grid;
@@ -2148,7 +2148,7 @@
   background: color-mix(in srgb, var(--c) 10%, var(--bg));
   color: var(--text);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 400;
   cursor: grab;
   overflow: hidden;
 }
@@ -2283,7 +2283,7 @@
   border: 1px solid color-mix(in srgb, var(--c) 26%, var(--bg));
   border-radius: 6px;
   background: color-mix(in srgb, var(--c) 8%, var(--bg));
-  font-size: 12.5px;
+  font-size: 12px;
 }
 .calendar-ticket:hover {
   background: color-mix(in srgb, var(--c) 15%, var(--bg));
@@ -2324,7 +2324,7 @@
   border: 1px solid transparent;
   border-radius: 6px;
   background: none;
-  font-weight: 500;
+  font-weight: 400;
   cursor: pointer;
 }
 .members-table select:hover {
@@ -2359,7 +2359,7 @@
   border-radius: 999px;
   background: color-mix(in srgb, var(--c) 8%, var(--bg));
   color: var(--c);
-  font-size: 12.5px;
+  font-size: 12px;
 }
 .member-status i {
   width: 6px;
@@ -2406,7 +2406,7 @@
   height: 32px;
   padding: 0 9px;
   border-radius: 6px;
-  font-weight: 500;
+  font-weight: 400;
 }
 .member-menu button svg {
   color: var(--text-3);
@@ -2450,7 +2450,7 @@
   justify-content: space-between;
 }
 .role-summary-top h3 {
-  font-size: 14px;
+  font-size: 13px;
 }
 .role-summary-top span,
 .role-summary-card p {
@@ -2487,7 +2487,7 @@
   border-bottom: 1px solid var(--line);
 }
 .permissions-matrix-head h2 {
-  font-size: 14px;
+  font-size: 13px;
 }
 .permissions-matrix-head p {
   color: var(--text-3);
@@ -2566,8 +2566,8 @@
   padding: 0 8px;
   border-radius: 6px;
   color: var(--text-3);
-  font-size: 12.5px;
-  font-weight: 500;
+  font-size: 12px;
+  font-weight: 400;
 }
 .access-pill:hover {
   color: var(--text);
@@ -2608,7 +2608,7 @@
   border-radius: 6px;
   color: var(--text-2);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 400;
   text-transform: capitalize;
 }
 .file-ext-pill,
@@ -2618,7 +2618,7 @@
 }
 .file-ticket-link {
   color: var(--accent-text);
-  font-weight: 500;
+  font-weight: 400;
   font-variant-numeric: tabular-nums;
 }
 .file-ticket-link:hover {
@@ -2680,12 +2680,12 @@
 .new-ticket-modal header span {
   display: block;
   color: var(--text-3);
-  font-size: 11.5px;
+  font-size: 11px;
   letter-spacing: 0.05em;
 }
 .invite-modal header h2,
 .new-ticket-modal header h2 {
-  font-size: 15px;
+  font-size: 14px;
 }
 .invite-modal > label {
   margin: 0 18px;
@@ -2712,7 +2712,7 @@
   background: var(--bg);
   box-shadow: var(--shadow-xs);
   color: var(--text);
-  font-size: 14px;
+  font-size: 13px;
   outline: 0;
 }
 .form-body textarea,
@@ -2769,7 +2769,7 @@
 }
 .upload-zone b {
   color: var(--text);
-  font-size: 14px;
+  font-size: 13px;
 }
 .upload-zone span {
   color: var(--text-3);
@@ -2816,7 +2816,7 @@
 }
 .profile-modal h2 {
   margin-top: 10px;
-  font-size: 16px;
+  font-size: 14px;
 }
 .profile-modal p {
   color: var(--text-3);
@@ -2857,7 +2857,7 @@
   min-width: 0;
 }
 .file-preview-title h2 {
-  font-size: 15px;
+  font-size: 14px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2914,7 +2914,7 @@
 .mock-browser-bar span {
   margin-left: 10px;
   color: var(--text-3);
-  font-size: 12.5px;
+  font-size: 12px;
 }
 .mock-screen-content {
   display: flex;
@@ -2925,7 +2925,7 @@
   text-align: center;
 }
 .mock-screen-content h3 {
-  font-size: 15px;
+  font-size: 14px;
 }
 .mock-screen-content p {
   max-width: 460px;
@@ -3079,7 +3079,7 @@
   color: #fff;
 }
 .detail-hero h2 {
-  font-size: 17px;
+  font-size: 16px;
   line-height: 1.35;
 }
 .ticket-description {
@@ -3107,7 +3107,7 @@
   margin-bottom: -1px;
   border-bottom: 1.5px solid transparent;
   color: var(--text-3);
-  font-weight: 500;
+  font-weight: 400;
   white-space: nowrap;
 }
 .subtabs button em {
@@ -3144,7 +3144,7 @@
   align-items: center;
   gap: 9px;
   min-width: 0;
-  font-weight: 500;
+  font-weight: 400;
 }
 .field-value select,
 .field-value input {
@@ -3155,7 +3155,7 @@
   border: 1px solid transparent;
   border-radius: 6px;
   background: none;
-  font-weight: 500;
+  font-weight: 400;
   outline: 0;
   cursor: pointer;
 }
@@ -3199,7 +3199,7 @@
   border: 1px solid var(--line-strong);
   border-radius: 999px;
   color: var(--text-3);
-  font-size: 12.5px;
+  font-size: 12px;
 }
 .workflow-stepper i {
   display: grid;
@@ -3247,7 +3247,7 @@
   flex-direction: row;
   align-items: baseline;
   gap: 8px;
-  font-size: 14px;
+  font-size: 13px;
 }
 .resolution-box > label small {
   color: var(--text-4);
@@ -3279,7 +3279,7 @@
 }
 .ticket-history span {
   color: var(--text-3);
-  font-size: 12.5px;
+  font-size: 12px;
 }
 .ticket-history em {
   margin-left: 6px;
@@ -3288,7 +3288,7 @@
   border-radius: 5px;
   background: color-mix(in srgb, var(--amber) 8%, var(--bg));
   color: var(--amber);
-  font-size: 11.5px;
+  font-size: 11px;
   font-style: normal;
 }
 .detail-attachments {
@@ -3318,7 +3318,7 @@
   min-width: 0;
   height: 100%;
   padding: 0 14px;
-  font-weight: 500;
+  font-weight: 400;
 }
 .detail-attachment-open svg {
   color: var(--text-3);
@@ -3355,7 +3355,7 @@
 }
 .report-badge {
   color: var(--text-3);
-  font-size: 11.5px;
+  font-size: 11px;
   letter-spacing: 0.06em;
 }
 .report-meta-pills {
@@ -3373,7 +3373,7 @@
   line-height: 20px;
 }
 .report-masthead h1 {
-  font-size: 20px;
+  font-size: 18px;
   line-height: 1.3;
 }
 .report-subtitle {
@@ -3411,7 +3411,7 @@
   font-variant-numeric: tabular-nums;
 }
 .report-section-head h2 {
-  font-size: 15px;
+  font-size: 14px;
 }
 .report-section-head p {
   color: var(--text-3);
@@ -3449,13 +3449,13 @@
 .report-kpi span,
 .report-kpi small {
   color: var(--text-3);
-  font-size: 12.5px;
+  font-size: 12px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .report-kpi strong {
-  font-size: 19px;
+  font-size: 18px;
   line-height: 1.3;
 }
 .report-two-col {
@@ -3472,12 +3472,12 @@
 .report-subcard h3 {
   padding: 11px 14px;
   border-bottom: 1px solid var(--line);
-  font-size: 13.5px;
+  font-size: 13px;
 }
 .report-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 13.5px;
+  font-size: 13px;
 }
 .report-table th,
 .report-table td {
@@ -3516,7 +3516,7 @@
   align-items: center;
   gap: 9px;
   color: var(--text);
-  font-weight: 500;
+  font-weight: 400;
 }
 .report-module-name i {
   width: 12px;
@@ -3528,7 +3528,7 @@
 }
 .mono-id {
   color: var(--text) !important;
-  font-weight: 500;
+  font-weight: 400;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -3543,7 +3543,7 @@
   gap: 12px;
   padding: 14px 28px;
   color: var(--text-3);
-  font-size: 12.5px;
+  font-size: 12px;
 }
 
 /* ───────────────────────── Notifications dropdown ───────────────────────── */
@@ -3632,7 +3632,7 @@
 }
 .notif-item time {
   color: var(--text-4);
-  font-size: 12.5px;
+  font-size: 12px;
 }
 .notif-dot {
   width: 7px;
@@ -3670,7 +3670,7 @@
   width: 100%;
   height: 40px;
   color: var(--text-2);
-  font-weight: 500;
+  font-weight: 400;
 }
 .notif-popover > footer button:hover {
   background: var(--bg-hover);
@@ -3691,7 +3691,7 @@
   background: color-mix(in srgb, var(--c) 8%, var(--bg));
   color: color-mix(in srgb, var(--c) 82%, var(--text));
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 400;
   white-space: nowrap;
 }
 .tag button {
@@ -3748,7 +3748,7 @@ button.tag {
   border-radius: 6px;
   background: var(--accent);
   color: #fff;
-  font-size: 11.5px;
+  font-size: 11px;
   font-style: normal;
 }
 .filterbar .result-count {
@@ -3780,7 +3780,7 @@ button.tag {
   padding: 0 4px;
   border: 1px dashed var(--line-strong);
   color: var(--text-3);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 400;
 }
 .chip-buttons {
@@ -3794,8 +3794,8 @@ button.tag {
   border: 1px solid var(--line-strong);
   border-radius: 6px;
   color: var(--text-2);
-  font-size: 12.5px;
-  font-weight: 500;
+  font-size: 12px;
+  font-weight: 400;
 }
 .chip-buttons button:hover {
   background: var(--bg-muted);
@@ -3814,7 +3814,7 @@ button.tag {
   align-items: center;
   gap: 10px;
   min-height: 32px;
-  font-weight: 500;
+  font-weight: 400;
 }
 .checklist-item > span {
   flex: 1;
@@ -3898,7 +3898,7 @@ button.tag {
   border-radius: 6px;
   background: var(--bg);
   color: var(--text);
-  font-weight: 500;
+  font-weight: 400;
   outline: 0;
 }
 .days-input input:focus,
@@ -4174,4 +4174,343 @@ button.tag {
   .report-section {
     break-inside: avoid;
   }
+}
+
+/* ───────────────────────── Type rhythm ───────────────────────── */
+.button-primary {
+  font-weight: 500;
+}
+.data-table th {
+  height: 36px;
+}
+.stat {
+  padding: 14px 20px;
+  gap: 2px;
+}
+.stat > strong {
+  line-height: 26px;
+}
+
+/* ───────────────────────── Saved views, bulk bar ───────────────────────── */
+.tabbar.has-selection .tabs {
+  display: none;
+}
+.tabbar.has-selection .tabbar-actions {
+  flex: 1;
+  margin-left: 0;
+  justify-content: flex-start;
+}
+.tabbar.has-selection .bulk-count {
+  padding: 0 8px;
+}
+.view-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.view-chips-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: 4px;
+  color: var(--text-3);
+  font-size: 12px;
+}
+.view-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  background: var(--bg);
+  color: var(--text-2);
+}
+.view-chip button:first-child {
+  height: 100%;
+  padding: 0 4px 0 9px;
+}
+.view-chip button:last-child {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 100%;
+  color: var(--text-4);
+}
+.view-chip button:last-child:hover {
+  color: var(--red);
+}
+.view-chip:hover,
+.view-chip.active {
+  background: var(--bg-active);
+  color: var(--text);
+}
+.view-save {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.view-save .tag-input input {
+  width: 140px;
+}
+.filterbar .result-count {
+  margin-left: auto;
+}
+
+/* ───────────────────────── Linked tickets, rating ───────────────────────── */
+.link-list {
+  margin-bottom: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.link-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 38px;
+  padding: 0 6px 0 12px;
+}
+.link-row + .link-row {
+  border-top: 1px solid var(--line);
+}
+.link-kind {
+  flex: 0 0 96px;
+  color: var(--text-3);
+  font-size: 12px;
+}
+.link-open {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  text-align: left;
+}
+.link-open span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.link-open:hover span:last-child {
+  text-decoration: underline;
+}
+.link-add {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.link-add .link-target {
+  flex: 1;
+  min-width: 0;
+}
+.link-add .link-target select {
+  width: 100%;
+  max-width: none;
+}
+.section-empty {
+  color: var(--text-3);
+}
+.csat {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+  color: var(--text-2);
+}
+.csat em {
+  color: var(--text-3);
+  font-style: normal;
+}
+.csat-stars {
+  display: inline-flex;
+  gap: 2px;
+}
+.csat-stars button {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  color: var(--text-4);
+}
+.csat-stars button:hover {
+  background: var(--bg-hover);
+}
+.csat-stars button.on {
+  color: var(--amber);
+}
+.csat-stars button.on svg {
+  fill: currentColor;
+}
+
+/* ───────────────────────── Automations ───────────────────────── */
+.rule-form {
+  flex-wrap: wrap;
+}
+.rule-word,
+.muted-inline {
+  color: var(--text-3);
+}
+.rule-off td {
+  color: var(--text-4);
+}
+
+/* ───────────────────────── Knowledge base ───────────────────────── */
+.clickable-row {
+  cursor: pointer;
+}
+.kb-title {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+.kb-article,
+.kb-form {
+  width: 100%;
+  max-width: 680px;
+  margin: 0 auto;
+  padding: 32px 24px 48px;
+}
+.kb-category {
+  color: var(--accent-text);
+  font-size: 12px;
+}
+.kb-article h2,
+.kb-form h2 {
+  margin: 6px 0 4px;
+  font-size: 18px;
+  font-weight: 500;
+  line-height: 26px;
+}
+.kb-meta {
+  margin-bottom: 20px;
+  color: var(--text-3);
+  font-size: 12px;
+}
+.kb-article > p:not(.kb-meta) {
+  margin-bottom: 14px;
+  color: var(--text-2);
+  font-size: 14px;
+  line-height: 24px;
+}
+.kb-feedback {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 28px;
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+  color: var(--text-3);
+}
+.kb-feedback span {
+  margin-right: auto;
+}
+.kb-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.kb-form h2 {
+  margin: 0 0 4px;
+}
+.kb-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--text-2);
+  font-size: 12px;
+}
+.kb-form input,
+.kb-form select,
+.kb-form textarea {
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 13px;
+  box-shadow: var(--shadow-xs);
+  outline: 0;
+}
+.kb-form textarea {
+  height: 260px;
+  padding: 9px 10px;
+  line-height: 20px;
+  resize: vertical;
+}
+.kb-form input:focus,
+.kb-form select:focus,
+.kb-form textarea:focus {
+  border-color: var(--accent);
+}
+.kb-form footer {
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* ───────────────────────── Shortcuts ───────────────────────── */
+.shortcut-list {
+  padding: 6px 20px;
+}
+.shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 36px;
+  color: var(--text-2);
+}
+.shortcut-row + .shortcut-row {
+  border-top: 1px solid var(--line);
+}
+.shortcut-row kbd {
+  display: inline-grid;
+  place-items: center;
+  min-width: 22px;
+  height: 22px;
+  margin-left: 4px;
+  padding: 0 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--bg-subtle);
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 11px;
+}
+.shortcut-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 20px 18px;
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+/* Keep the ticket drawer inside the viewport: each pane scrolls on its own. */
+.ticket-detail {
+  max-height: 100dvh;
+  min-height: 0;
+}
+.detail-panes {
+  grid-template-rows: minmax(0, 1fr);
+}
+.detail-main > * {
+  flex-shrink: 0;
+}
+@media (max-width: 900px) {
+  .detail-panes {
+    grid-template-rows: none;
+    overflow-y: auto;
+  }
+}
+.link-open .ticket-ref {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
