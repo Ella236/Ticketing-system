@@ -104,6 +104,7 @@ import {
   ServersPage,
   useMonitoring,
 } from "./Monitoring";
+import { IconSwap, QuickActions, Select, UiRuntime, confetti, dissolveClear, toast } from "./ui";
 
 type ThemeMode = "light" | "dark" | "system";
 type AccentTheme = "blue" | "indigo" | "emerald" | "violet" | "rose";
@@ -1152,11 +1153,13 @@ function Sidebar({
         </nav>
         <div className="sidebar-footer">
           <button className="nav-item" onClick={onToggleTheme} title="Toggle theme">
-            {resolvedTheme === "dark" ? (
-              <Sun size={16} strokeWidth={1.75} />
-            ) : (
-              <Moon size={16} strokeWidth={1.75} />
-            )}
+            <IconSwap swapKey={resolvedTheme}>
+              {resolvedTheme === "dark" ? (
+                <Sun size={16} strokeWidth={1.75} />
+              ) : (
+                <Moon size={16} strokeWidth={1.75} />
+              )}
+            </IconSwap>
             <span>{resolvedTheme === "dark" ? "Light mode" : "Dark mode"}</span>
           </button>
           <button className="nav-item" onClick={onHelp} title="Help & support">
@@ -1170,7 +1173,7 @@ function Sidebar({
               <small>{currentUser.role === "Agent" ? "User" : currentUser.role}</small>
             </span>
             <ChevronsUpDown size={14} />
-            <select
+            <Select
               value={currentUser.id}
               onChange={(event) => setCurrentUser(event.target.value)}
               aria-label="Switch demo user"
@@ -1180,7 +1183,7 @@ function Sidebar({
                   {user.name} — {user.role === "Agent" ? "User" : user.role}
                 </option>
               ))}
-            </select>
+            </Select>
           </label>
         </div>
       </aside>
@@ -1255,8 +1258,11 @@ function Header({
           onChange={(event) => setSearch(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Escape") {
-              setSearch("");
-              event.currentTarget.blur();
+              const input = event.currentTarget;
+              dissolveClear(input, () => {
+                setSearch("");
+                input.blur();
+              });
             }
             if (event.key === "Enter" && jumpResults?.[0]) onJump(jumpResults[0]);
           }}
@@ -1264,7 +1270,11 @@ function Header({
           aria-label={searchMeta.placeholder}
         />
         {search && (
-          <button className="icon-button" onClick={() => setSearch("")} aria-label="Clear search">
+          <button
+            className="icon-button"
+            onClick={() => dissolveClear(searchRef.current, () => setSearch(""))}
+            aria-label="Clear search"
+          >
             <X size={14} />
           </button>
         )}
@@ -1479,7 +1489,12 @@ export function StatStrip({
       {items.map((item) => (
         <div className="stat" key={item.label}>
           <span>{item.label}</span>
-          <strong className={item.tone ?? ""}>{item.value}</strong>
+          <strong
+            className={`${item.tone ?? ""} pop`}
+            key={/^\d+%?$/.test(String(item.value)) ? String(item.value) : "value"}
+          >
+            {item.value}
+          </strong>
           <small>{item.hint}</small>
         </div>
       ))}
@@ -2474,7 +2489,7 @@ function TicketsPage({
               <span className="bulk-count">{pickedShown.length} selected</span>
               <label className="select-control">
                 <CircleUser size={15} />
-                <select
+                <Select
                   value=""
                   aria-label="Assign selected tickets"
                   onChange={(event) => {
@@ -2504,11 +2519,11 @@ function TicketsPage({
                       {user.name}
                     </option>
                   ))}
-                </select>
+                </Select>
               </label>
               <label className="select-control">
                 <Gauge size={15} />
-                <select
+                <Select
                   value=""
                   aria-label="Set priority of selected tickets"
                   onChange={(event) => {
@@ -2528,11 +2543,11 @@ function TicketsPage({
                   {PRIORITIES.map((item) => (
                     <option key={item}>{item}</option>
                   ))}
-                </select>
+                </Select>
               </label>
               <label className="select-control">
                 <CircleDot size={15} />
-                <select
+                <Select
                   value=""
                   aria-label="Set status of selected tickets"
                   onChange={(event) => {
@@ -2569,7 +2584,7 @@ function TicketsPage({
                   {STATUSES.map((item) => (
                     <option key={item}>{item}</option>
                   ))}
-                </select>
+                </Select>
               </label>
               <button className="button" onClick={favoritePicked}>
                 <Star size={15} /> {allPickedFavorite ? "Unfavorite" : "Favorite"}
@@ -2641,7 +2656,7 @@ function TicketsPage({
         <div className="filterbar">
           <label className="select-control">
             <Gauge size={15} />
-            <select
+            <Select
               value={priority}
               aria-label="Filter by priority"
               onChange={(event) => setPriority(event.target.value)}
@@ -2650,12 +2665,12 @@ function TicketsPage({
               {PRIORITIES.map((item) => (
                 <option key={item}>{item}</option>
               ))}
-            </select>
+            </Select>
           </label>
           {initialMode !== "mine" && (
             <label className="select-control">
               <CircleUser size={15} />
-              <select
+              <Select
                 value={assignee}
                 aria-label="Filter by assignee"
                 onChange={(event) => setAssignee(event.target.value)}
@@ -2667,12 +2682,12 @@ function TicketsPage({
                     {user.name}
                   </option>
                 ))}
-              </select>
+              </Select>
             </label>
           )}
           <label className="select-control">
             <Boxes size={15} />
-            <select
+            <Select
               value={moduleFilter}
               aria-label="Filter by module"
               onChange={(event) => setModuleFilter(event.target.value)}
@@ -2681,11 +2696,11 @@ function TicketsPage({
               {MODULES.map((item) => (
                 <option key={item}>{item}</option>
               ))}
-            </select>
+            </Select>
           </label>
           <label className="select-control">
             <TagsIcon size={15} />
-            <select
+            <Select
               value={tagFilter}
               aria-label="Filter by tag"
               onChange={(event) => setTagFilter(event.target.value)}
@@ -2694,7 +2709,7 @@ function TicketsPage({
               {tagOptions.map((item) => (
                 <option key={item}>{item}</option>
               ))}
-            </select>
+            </Select>
           </label>
           {activeFilters > 0 && (
             <button className="text-button" onClick={clearFilters}>
@@ -3209,20 +3224,20 @@ function TimelinePage({
         <div className="tabbar-actions">
           <label className="select-control">
             <Filter size={15} />
-            <select value={priority} onChange={(event) => setPriority(event.target.value)}>
+            <Select value={priority} onChange={(event) => setPriority(event.target.value)}>
               <option value="All">All priorities</option>
               {PRIORITIES.map((item) => (
                 <option key={item}>{item}</option>
               ))}
-            </select>
+            </Select>
           </label>
           <label className="select-control">
             Group
-            <select defaultValue="Workspace">
+            <Select defaultValue="Workspace">
               <option>Workspace</option>
               <option>Priority</option>
               <option>Assignee</option>
-            </select>
+            </Select>
           </label>
           <button className="button" onClick={() => setPriority("All")}>
             <RotateCcw size={15} /> Reset
@@ -3391,12 +3406,12 @@ function CalendarPage({
         <div className="tabbar-actions">
           <label className="select-control">
             <Filter size={15} />
-            <select value={priority} onChange={(event) => setPriority(event.target.value)}>
+            <Select value={priority} onChange={(event) => setPriority(event.target.value)}>
               <option value="All">All priorities</option>
               {PRIORITIES.map((item) => (
                 <option key={item}>{item}</option>
               ))}
-            </select>
+            </Select>
           </label>
         </div>
       </div>
@@ -3695,12 +3710,12 @@ function UsersPage({
           {tab === "Members" && (
             <label className="select-control">
               <Filter size={15} />
-              <select value={filter} onChange={(event) => setFilter(event.target.value)}>
+              <Select value={filter} onChange={(event) => setFilter(event.target.value)}>
                 <option value="All">All roles</option>
                 {["Owner", "Admin", "User", "Reporter"].map((item) => (
                   <option key={item}>{item}</option>
                 ))}
-              </select>
+              </Select>
             </label>
           )}
           <button className="button button-primary" onClick={onOpenInvite}>
@@ -3787,14 +3802,14 @@ function UsersPage({
                             <Crown size={15} /> Owner
                           </span>
                         ) : (
-                          <select
+                          <Select
                             value={displayRole(user)}
                             onChange={(event) => updateRole(user.id, event.target.value)}
                           >
                             <option value="Reporter">Reporter</option>
                             <option value="User">User</option>
                             <option value="Admin">Admin</option>
-                          </select>
+                          </Select>
                         )}
                       </td>
                       <td className="num-cell">{active}</td>
@@ -4545,6 +4560,10 @@ function TicketDetail({
       if (!holdReason) return;
     }
     if (status === "Resolved" && !resolution.trim()) return;
+    if (status === "Resolved" && ticket.status !== "Resolved") {
+      confetti();
+      toast(`${ticket.id} resolved`);
+    }
     onUpdate({
       ...ticket,
       status,
@@ -4731,7 +4750,7 @@ function TicketDetail({
                       <CircleDot size={16} strokeWidth={1.75} /> Status
                     </span>
                     <div className="field-value">
-                      <select
+                      <Select
                         aria-label="Status"
                         value={ticket.status}
                         onChange={(event) => updateStatus(event.target.value as Status)}
@@ -4740,7 +4759,7 @@ function TicketDetail({
                         {STATUSES.map((status) => (
                           <option key={status}>{status}</option>
                         ))}
-                      </select>
+                      </Select>
                     </div>
                   </div>
                   <div className="field-row">
@@ -4748,7 +4767,7 @@ function TicketDetail({
                       <Gauge size={16} strokeWidth={1.75} /> Priority
                     </span>
                     <div className="field-value">
-                      <select
+                      <Select
                         aria-label="Priority"
                         value={ticket.priority}
                         disabled={!canManage}
@@ -4759,7 +4778,7 @@ function TicketDetail({
                         {PRIORITIES.map((priority) => (
                           <option key={priority}>{priority}</option>
                         ))}
-                      </select>
+                      </Select>
                     </div>
                   </div>
                   <div className="field-row">
@@ -4767,7 +4786,7 @@ function TicketDetail({
                       <CircleUser size={16} strokeWidth={1.75} /> Assignee
                     </span>
                     <div className="field-value">
-                      <select
+                      <Select
                         aria-label="Assignee"
                         value={ticket.assigneeId ?? ""}
                         disabled={!canWork}
@@ -4798,7 +4817,7 @@ function TicketDetail({
                             {user.name}
                           </option>
                         ))}
-                      </select>
+                      </Select>
                     </div>
                   </div>
                   <div className="field-row">
@@ -4880,7 +4899,7 @@ function TicketDetail({
                         />
                       ))}
                       {canWork && spareTags.length > 0 && (
-                        <select
+                        <Select
                           className="tag-add"
                           value=""
                           aria-label="Add a tag"
@@ -4893,7 +4912,7 @@ function TicketDetail({
                           {spareTags.map((tag) => (
                             <option key={tag}>{tag}</option>
                           ))}
-                        </select>
+                        </Select>
                       )}
                       {tags.length === 0 && !canWork && <span className="target-muted">None</span>}
                     </div>
@@ -5066,7 +5085,7 @@ function TicketDetail({
                       }}
                     >
                       <label className="select-control">
-                        <select
+                        <Select
                           value={linkKind}
                           aria-label="Link type"
                           onChange={(event) => setLinkKind(event.target.value as LinkKind)}
@@ -5074,10 +5093,10 @@ function TicketDetail({
                           {LINK_KINDS.map((kind) => (
                             <option key={kind}>{kind}</option>
                           ))}
-                        </select>
+                        </Select>
                       </label>
                       <label className="select-control link-target">
-                        <select
+                        <Select
                           value={linkTarget}
                           aria-label="Ticket to link"
                           onChange={(event) => setLinkTarget(event.target.value)}
@@ -5088,7 +5107,7 @@ function TicketDetail({
                               {item.id} · {item.title}
                             </option>
                           ))}
-                        </select>
+                        </Select>
                       </label>
                       <button className="button" disabled={!linkTarget}>
                         <Plus size={15} /> Link
@@ -5240,7 +5259,7 @@ function TicketDetail({
                     )}
                     <span />
                     {settings.replies.length > 0 && (
-                      <select
+                      <Select
                         className="reply-select"
                         value=""
                         aria-label="Insert a canned reply"
@@ -5257,7 +5276,7 @@ function TicketDetail({
                             {item.title}
                           </option>
                         ))}
-                      </select>
+                      </Select>
                     )}
                     <button className="button button-primary">Send</button>
                   </div>
@@ -5401,41 +5420,41 @@ function NewTicketModal({
           <div className="form-grid">
             <label>
               Category
-              <select value={category} onChange={(event) => setCategory(event.target.value)}>
+              <Select value={category} onChange={(event) => setCategory(event.target.value)}>
                 {CATEGORIES.map((item) => (
                   <option key={item}>{item}</option>
                 ))}
-              </select>
+              </Select>
             </label>
             <label>
               Priority
-              <select
+              <Select
                 value={priority}
                 onChange={(event) => setPriority(event.target.value as Priority)}
               >
                 {PRIORITIES.map((item) => (
                   <option key={item}>{item}</option>
                 ))}
-              </select>
+              </Select>
             </label>
             <label>
               Area / module
-              <select value={module} onChange={(event) => setModule(event.target.value)}>
+              <Select value={module} onChange={(event) => setModule(event.target.value)}>
                 {MODULES.map((item) => (
                   <option key={item}>{item}</option>
                 ))}
-              </select>
+              </Select>
             </label>
             <label>
               Assignee
-              <select value={assigneeId} onChange={(event) => setAssigneeId(event.target.value)}>
+              <Select value={assigneeId} onChange={(event) => setAssigneeId(event.target.value)}>
                 <option value="">Unassigned</option>
                 {USERS.filter((user) => user.role !== "Reporter").map((user) => (
                   <option value={user.id} key={user.id}>
                     {user.name}
                   </option>
                 ))}
-              </select>
+              </Select>
             </label>
           </div>
           {settings.tags.length > 0 && (
@@ -5733,7 +5752,7 @@ function ReportsPage({
       <div className="filterbar no-print">
         <label className="select-control">
           <UserRound size={15} />
-          <select
+          <Select
             value={selectedMemberId}
             onChange={(event) => setSelectedMemberId(event.target.value)}
             aria-label="Select report view"
@@ -5744,27 +5763,27 @@ function ReportsPage({
                 Individual: {member.name} ({roleLabel(member)})
               </option>
             ))}
-          </select>
+          </Select>
         </label>
         <label className="select-control">
           <CalendarDays size={15} />
-          <select value={period} onChange={(event) => setPeriod(event.target.value)}>
+          <Select value={period} onChange={(event) => setPeriod(event.target.value)}>
             <option value="7">Last 7 days</option>
             <option value="30">Last 30 days</option>
             <option value="90">Last 90 days</option>
             <option value="all">All time</option>
-          </select>
+          </Select>
         </label>
         <label className="select-control">
           <Filter size={15} />
-          <select value={moduleFilter} onChange={(event) => setModuleFilter(event.target.value)}>
+          <Select value={moduleFilter} onChange={(event) => setModuleFilter(event.target.value)}>
             <option value="All">All areas / modules</option>
             {MODULES.map((item) => (
               <option key={item} value={item}>
                 {item}
               </option>
             ))}
-          </select>
+          </Select>
         </label>
         {selectedPerson && (
           <button className="button" onClick={() => setSelectedMemberId("all")}>
@@ -6743,7 +6762,7 @@ function SettingsPage({
             <form className="filterbar rule-form" onSubmit={addRule}>
               <span className="rule-word">When</span>
               <label className="select-control">
-                <select
+                <Select
                   value={ruleField}
                   aria-label="Rule field"
                   onChange={(event) => {
@@ -6756,11 +6775,11 @@ function SettingsPage({
                       {RULE_FIELDS[key]}
                     </option>
                   ))}
-                </select>
+                </Select>
               </label>
               <span className="rule-word">is</span>
               <label className="select-control">
-                <select
+                <Select
                   value={ruleValue}
                   aria-label="Rule value"
                   onChange={(event) => setRuleValue(event.target.value)}
@@ -6769,11 +6788,11 @@ function SettingsPage({
                   {ruleValues.map((item) => (
                     <option key={item}>{item}</option>
                   ))}
-                </select>
+                </Select>
               </label>
               <span className="rule-word">then</span>
               <label className="select-control">
-                <select
+                <Select
                   value={ruleAction}
                   aria-label="Rule action"
                   onChange={(event) => {
@@ -6786,10 +6805,10 @@ function SettingsPage({
                       {RULE_ACTIONS[key].toLowerCase()}
                     </option>
                   ))}
-                </select>
+                </Select>
               </label>
               <label className="select-control">
-                <select
+                <Select
                   value={ruleTarget}
                   aria-label="Rule target"
                   onChange={(event) => setRuleTarget(event.target.value)}
@@ -6800,7 +6819,7 @@ function SettingsPage({
                       {item.label}
                     </option>
                   ))}
-                </select>
+                </Select>
               </label>
               <button className="button" disabled={!ruleValue || !ruleTarget}>
                 <Plus size={15} /> Add rule
@@ -6991,14 +7010,14 @@ function KnowledgePage({
           </label>
           <label>
             Category
-            <select
+            <Select
               value={draft.category}
               onChange={(event) => setDraft({ ...draft, category: event.target.value })}
             >
               {ARTICLE_CATEGORIES.map((item) => (
                 <option key={item}>{item}</option>
               ))}
-            </select>
+            </Select>
           </label>
           <label>
             Article
@@ -7782,6 +7801,7 @@ export default function App() {
             ]);
             setCreating(false);
             setSelectedId(ticket.id);
+            toast(`${ticket.id} created`);
           }}
         />
       )}
@@ -7795,6 +7815,31 @@ export default function App() {
         />
       )}
       {shortcutsOpen && <ShortcutsModal onClose={() => setShortcutsOpen(false)} />}
+      {!selected && !creating && !inviting && !shortcutsOpen && !previewFile && (
+        <QuickActions
+          actions={[
+            {
+              label: "New ticket",
+              icon: <Plus size={16} strokeWidth={1.75} />,
+              onClick: () => {
+                setCreatingAssignedToMe(false);
+                setCreating(true);
+              },
+            },
+            {
+              label: "Search",
+              icon: <Search size={16} strokeWidth={1.75} />,
+              onClick: () => document.querySelector<HTMLInputElement>(".topbar-search input")?.focus(),
+            },
+            {
+              label: "Shortcuts",
+              icon: <Keyboard size={16} strokeWidth={1.75} />,
+              onClick: () => setShortcutsOpen(true),
+            },
+          ]}
+        />
+      )}
+      <UiRuntime />
       {inviting && (
         <InviteMemberModal onClose={() => setInviting(false)} onInvite={inviteMember} />
       )}

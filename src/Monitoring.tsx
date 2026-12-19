@@ -37,6 +37,7 @@ import {
   X,
 } from "lucide-react";
 import { Avatar, EmptyState, StatStrip, Tabs, USERS } from "./App";
+import { IconSwap, Select, Skeleton, confetti, shake, toast, useLoading } from "./ui";
 
 // ───────────────────────── Model ─────────────────────────
 type ServerState = "online" | "stale" | "offline";
@@ -1158,21 +1159,21 @@ function AddServerModal({
         </label>
         <label>
           Operating system
-          <select value={os} onChange={(event) => setOs(event.target.value)}>
+          <Select value={os} onChange={(event) => setOs(event.target.value)}>
             {["Ubuntu 24.04", "Debian 12", "macOS 15", "Windows Server 2022"].map((item) => (
               <option key={item}>{item}</option>
             ))}
-          </select>
+          </Select>
         </label>
         <label>
           Escalation policy
-          <select value={policyId} onChange={(event) => setPolicyId(event.target.value)}>
+          <Select value={policyId} onChange={(event) => setPolicyId(event.target.value)}>
             {policies.map((policy) => (
               <option value={policy.id} key={policy.id}>
                 {policy.name}
               </option>
             ))}
-          </select>
+          </Select>
         </label>
         <p className="modal-note">
           <FlaskConical size={14} /> This adds a demo host. No agent is installed, so its metrics are
@@ -1204,6 +1205,7 @@ function ServerDetail({
 }) {
   const { state, now, patch, setServerState } = monitoring;
   const [range, setRange] = useState<RangeId>("1h");
+  const loadingCharts = useLoading(`${server.id}-${range}`);
   const [view, setView] = useState<"charts" | "table">("charts");
   const [metric, setMetric] = useState<Metric>("cpu");
   const [threshold, setThreshold] = useState(80);
@@ -1369,7 +1371,7 @@ function ServerDetail({
         <span>goes offline after {OFFLINE_AFTER_S} s without data</span>
         <label className="select-control">
           <Route size={14} />
-          <select
+          <Select
             value={server.policyId}
             disabled={!canEdit}
             aria-label="Escalation policy"
@@ -1387,7 +1389,7 @@ function ServerDetail({
                 {policy.name}
               </option>
             ))}
-          </select>
+          </Select>
         </label>
       </div>
       <section className="sysinfo">
@@ -1415,8 +1417,17 @@ function ServerDetail({
         )}
       </section>
 
-      {view === "charts" ? (
-        <div className="charts">
+      {view === "charts" && loadingCharts ? (
+        <div className="charts" aria-busy="true">
+          {[0, 1, 2, 3, 4, 5].map((index) => (
+            <div className="chart-card" key={index}>
+              <Skeleton width="45%" height={14} />
+              <Skeleton width="100%" height={180} />
+            </div>
+          ))}
+        </div>
+      ) : view === "charts" ? (
+        <div className="charts reveal">
           <MetricChart
             title="CPU utilization"
             unit="%"
@@ -1531,7 +1542,7 @@ function ServerDetail({
         <form className="filterbar rule-form" onSubmit={addRule}>
           <span className="rule-word">When</span>
           <label className="select-control">
-            <select
+            <Select
               value={metric}
               aria-label="Metric"
               onChange={(event) => setMetric(event.target.value as Metric)}
@@ -1541,7 +1552,7 @@ function ServerDetail({
                   {METRIC_LABEL[key]}
                 </option>
               ))}
-            </select>
+            </Select>
           </label>
           <span className="rule-word">stays above</span>
           <label className="select-control number-input">
@@ -1569,14 +1580,14 @@ function ServerDetail({
           </label>
           <span className="rule-word">on</span>
           <label className="select-control">
-            <select
+            <Select
               value={scope}
               aria-label="Rule scope"
               onChange={(event) => setScope(event.target.value as "this" | "all")}
             >
               <option value="this">this server</option>
               <option value="all">all servers</option>
-            </select>
+            </Select>
           </label>
           <button className="button">
             <Plus size={15} /> Add rule
@@ -1787,7 +1798,8 @@ export function IncidentsPage({
                 {canEdit && incident.status === "open" && (
                   <button
                     className="button"
-                    onClick={() =>
+                    onClick={() => {
+                      toast(`${incident.id} acknowledged`);
                       updateIncident(incident.id, (item) => ({
                         ...item,
                         status: "acknowledged",
@@ -1796,8 +1808,8 @@ export function IncidentsPage({
                           ...item.events,
                           { at: Date.now(), text: `Acknowledged by ${currentUserName}` },
                         ],
-                      }))
-                    }
+                      }));
+                    }}
                   >
                     <Check size={15} /> Acknowledge
                   </button>
@@ -1805,7 +1817,9 @@ export function IncidentsPage({
                 {canEdit && incident.status !== "resolved" && (
                   <button
                     className="button"
-                    onClick={() =>
+                    onClick={() => {
+                      confetti();
+                      toast(`${incident.id} resolved`);
                       updateIncident(incident.id, (item) => ({
                         ...item,
                         status: "resolved",
@@ -1814,8 +1828,8 @@ export function IncidentsPage({
                           ...item.events,
                           { at: Date.now(), text: `Resolved by ${currentUserName}` },
                         ],
-                      }))
-                    }
+                      }));
+                    }}
                   >
                     <CircleCheck size={15} /> Resolve
                   </button>
@@ -1921,7 +1935,12 @@ export function HealthchecksPage({
           </div>
           {canEdit && (
             <div className="tabbar-actions">
-              <button className="button" onClick={() => ping(open.id)} disabled={open.paused}>
+              <button className="button" onClick={() => {
+                  ping(open.id);
+                  toast("Ping recorded");
+                }}
+                disabled={open.paused}
+              >
                 <HeartPulse size={15} /> Record a ping
               </button>
               <button
@@ -1936,7 +1955,10 @@ export function HealthchecksPage({
                 className="button"
                 onClick={() => editCheck(open.id, (check) => ({ ...check, paused: !check.paused }))}
               >
-                {open.paused ? <Play size={15} /> : <Pause size={15} />} {open.paused ? "Resume" : "Pause"}
+                <IconSwap swapKey={String(open.paused)}>
+                  {open.paused ? <Play size={15} /> : <Pause size={15} />}
+                </IconSwap>{" "}
+                {open.paused ? "Resume" : "Pause"}
               </button>
               <button
                 className="icon-button bordered danger"
@@ -2228,11 +2250,11 @@ function AddCheckModal({
           </label>
           <label>
             Unit
-            <select value={unit} onChange={(event) => setUnit(Number(event.target.value))}>
+            <Select value={unit} onChange={(event) => setUnit(Number(event.target.value))}>
               <option value={1}>minutes</option>
               <option value={60}>hours</option>
               <option value={1440}>days</option>
-            </select>
+            </Select>
           </label>
         </div>
         <div className="field-pair">
@@ -2248,13 +2270,13 @@ function AddCheckModal({
           </label>
           <label>
             Escalation policy
-            <select value={policyId} onChange={(event) => setPolicyId(event.target.value)}>
+            <Select value={policyId} onChange={(event) => setPolicyId(event.target.value)}>
               {policies.map((policy) => (
                 <option value={policy.id} key={policy.id}>
                   {policy.name}
                 </option>
               ))}
-            </select>
+            </Select>
           </label>
         </div>
         <label className="check-line">
@@ -2545,7 +2567,9 @@ function OverrideModal({
         className="invite-modal"
         onSubmit={(event) => {
           event.preventDefault();
-          if (valid) onSave({ id: crypto.randomUUID(), userId, from: start, to: end });
+          if (!valid) return shake(event.currentTarget.querySelector(".modal-note"));
+          toast("Override added");
+          onSave({ id: crypto.randomUUID(), userId, from: start, to: end });
         }}
       >
         <header>
@@ -2559,13 +2583,13 @@ function OverrideModal({
         </header>
         <label>
           Who takes the pager
-          <select value={userId} onChange={(event) => setUserId(event.target.value)}>
+          <Select value={userId} onChange={(event) => setUserId(event.target.value)}>
             {people.map((user) => (
               <option value={user.id} key={user.id}>
                 {user.name}
               </option>
             ))}
-          </select>
+          </Select>
         </label>
         <div className="field-pair">
           <label>
@@ -2586,7 +2610,7 @@ function OverrideModal({
           <button type="button" className="button" onClick={onClose}>
             Cancel
           </button>
-          <button className="button button-primary" disabled={!valid}>
+          <button className="button button-primary">
             Add override
           </button>
         </footer>
@@ -2677,7 +2701,7 @@ export function OnCallPage({ monitoring, canEdit }: { monitoring: Monitoring; ca
           <h2>How should your team cover incidents?</h2>
           <p>Start with one rotation, or split the day across three regions for round-the-clock cover.</p>
           <div className="choice-grid">
-            <button className="choice-card" disabled={!canEdit} onClick={() => setEditing("new")}>
+            <button className="choice-card card-stack" disabled={!canEdit} onClick={() => setEditing("new")}>
               <span className="choice-icon">
                 <CalendarDays size={18} />
               </span>
@@ -2692,7 +2716,7 @@ export function OnCallPage({ monitoring, canEdit }: { monitoring: Monitoring; ca
               </span>
               <em>Create a rotation</em>
             </button>
-            <button className="choice-card" disabled={!canEdit} onClick={followTheSun}>
+            <button className="choice-card card-stack" disabled={!canEdit} onClick={followTheSun}>
               <span className="choice-icon">
                 <Globe size={18} />
               </span>
@@ -2925,7 +2949,11 @@ function RotationModal({
         className="invite-modal rotation-modal"
         onSubmit={(event) => {
           event.preventDefault();
-          if (!valid) return;
+          if (!valid) {
+            shake(event.currentTarget.querySelector(participants.length ? "input" : ".participant-empty"));
+            return;
+          }
+          toast(rotation ? "Rotation saved" : "Rotation created");
           onSave({
             id: rotation?.id ?? crypto.randomUUID(),
             name: name.trim(),
@@ -2955,11 +2983,11 @@ function RotationModal({
           </label>
           <label>
             Time zone
-            <select value={timezone} onChange={(event) => setTimezone(event.target.value)}>
+            <Select value={timezone} onChange={(event) => setTimezone(event.target.value)}>
               {ZONES.map((zone) => (
                 <option key={zone}>{zone}</option>
               ))}
-            </select>
+            </Select>
           </label>
         </div>
         <div className="field-block">
@@ -2970,7 +2998,7 @@ function RotationModal({
             {available.length > 0 && (
               <label className="select-control">
                 <Plus size={14} />
-                <select
+                <Select
                   value=""
                   aria-label="Add a participant"
                   onChange={(event) =>
@@ -2983,7 +3011,7 @@ function RotationModal({
                       {user.name}
                     </option>
                   ))}
-                </select>
+                </Select>
               </label>
             )}
           </div>
@@ -3118,7 +3146,7 @@ function RotationModal({
           <button type="button" className="button" onClick={onClose}>
             Cancel
           </button>
-          <button className="button button-primary" disabled={!valid}>
+          <button className="button button-primary">
             {rotation ? "Save rotation" : "Create rotation"}
           </button>
         </footer>
@@ -3279,7 +3307,7 @@ function StepForm({ onAdd }: { onAdd: (step: PolicyStep) => void }) {
       </label>
       <span className="rule-word">send</span>
       <label className="select-control">
-        <select
+        <Select
           value={channel}
           aria-label="Channel"
           onChange={(event) => setChannel(event.target.value as Channel)}
@@ -3287,15 +3315,15 @@ function StepForm({ onAdd }: { onAdd: (step: PolicyStep) => void }) {
           {CHANNELS.map((item) => (
             <option key={item}>{item}</option>
           ))}
-        </select>
+        </Select>
       </label>
       <span className="rule-word">to</span>
       <label className="select-control">
-        <select value={target} aria-label="Who to page" onChange={(event) => setTarget(event.target.value)}>
+        <Select value={target} aria-label="Who to page" onChange={(event) => setTarget(event.target.value)}>
           <option value="primary">Primary on-call</option>
           <option value="secondary">Secondary on-call</option>
           <option value="everyone">Everyone in the rotation</option>
-        </select>
+        </Select>
       </label>
       <button className="button">
         <Plus size={15} /> Add step
