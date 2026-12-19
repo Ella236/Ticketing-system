@@ -5969,3 +5969,78 @@ input.dissolving {
   flex: none;
   width: 16px;
 }
+
+/* ───────────────────────── Ticket conversation ───────────────────────── */
+.chat {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 20px;
+}
+.chat-event {
+  align-self: center;
+  max-width: 90%;
+  color: var(--text-3);
+  font-size: 12px;
+  text-align: center;
+}
+.chat-event b {
+  color: var(--text-2);
+  font-weight: 400;
+}
+.chat-event span {
+  margin-left: 6px;
+  color: var(--text-4);
+}
+.chat-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  max-width: 82%;
+  animation: reveal 0.24s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.chat-row.mine {
+  align-self: flex-end;
+}
+.chat-row > div {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+}
+.chat-row.mine > div {
+  align-items: flex-end;
+}
+.chat-meta {
+  color: var(--text-3);
+  font-size: 11px;
+}
+.chat-meta em {
+  margin-left: 6px;
+  color: var(--status-warning);
+  font-style: normal;
+}
+.chat-bubble {
+  padding: 8px 12px;
+  border-radius: 14px 14px 14px 4px;
+  background: var(--bg-muted);
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.chat-row.mine .chat-bubble {
+  border-radius: 14px 14px 4px 14px;
+  background: var(--accent);
+  color: #fff;
+}
+.chat-row.internal .chat-bubble {
+  border: 1px dashed color-mix(in srgb, var(--status-warning) 55%, transparent);
+  background: color-mix(in srgb, var(--status-warning) 10%, var(--bg));
+  color: var(--text);
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-row {
+    animation: none;
+  }
+}

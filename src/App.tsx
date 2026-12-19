@@ -4489,6 +4489,7 @@ export function EmptyState({
   );
 }
 
+const COMMENT_PREFIX = /^(commented|added an internal note): /;
 function TicketDetail({
   ticket,
   currentUser,
@@ -4599,6 +4600,11 @@ function TicketDetail({
     setComment("");
   };
   const visibleHistory = ticket.history.filter((item) => !item.internal || canWork);
+  // The conversation reads oldest to newest, so keep the latest message in view.
+  const chatRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    chatRef.current?.parentElement?.scrollTo({ top: chatRef.current.scrollHeight });
+  }, [visibleHistory.length, sideTab]);
   const attachFile = (fileList: FileList | null) => {
     const file = fileList?.[0];
     if (!file) return;
@@ -5221,23 +5227,34 @@ function TicketDetail({
             {sideTab === "activity" ? (
               <>
                 <div className="detail-scroll">
-                  <div className="ticket-history">
-                    {visibleHistory
-                      .slice()
-                      .reverse()
-                      .map((item) => (
-                        <div key={item.id}>
-                          <Avatar user={userById(item.authorId)} size="md" />
+                  <div className="chat" ref={chatRef}>
+                    {visibleHistory.map((item) => {
+                      const author = userById(item.authorId);
+                      const message = item.kind === "comment" && item.text.match(COMMENT_PREFIX);
+                      if (!message)
+                        return (
+                          <p className="chat-event" key={item.id}>
+                            <b>{author?.name}</b> {item.text}
+                            <span>{fullDate(item.at)}</span>
+                          </p>
+                        );
+                      const mine = item.authorId === currentUser.id;
+                      return (
+                        <div
+                          className={`chat-row${mine ? " mine" : ""}${item.internal ? " internal" : ""}`}
+                          key={item.id}
+                        >
+                          {!mine && <Avatar user={author} size="md" />}
                           <div>
-                            <p>
-                              <b>{userById(item.authorId)?.name}</b> {item.text}
-                            </p>
-                            <span>
-                              {fullDate(item.at)} {item.internal && <em>Internal</em>}
+                            <span className="chat-meta">
+                              {mine ? "You" : author?.name} · {fullDate(item.at)}
+                              {item.internal && <em>Internal note</em>}
                             </span>
+                            <p className="chat-bubble">{item.text.slice(message[0].length)}</p>
                           </div>
                         </div>
-                      ))}
+                      );
+                    })}
                   </div>
                 </div>
                 <form className="comment-form" onSubmit={addComment}>
