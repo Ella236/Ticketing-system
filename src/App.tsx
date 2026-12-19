@@ -90,7 +90,20 @@ import {
   ThumbsDown,
   ThumbsUp,
   Zap,
+  PhoneCall,
+  Server,
+  Siren,
+  HeartPulse,
+  Route,
 } from "lucide-react";
+import {
+  HealthchecksPage,
+  IncidentsPage,
+  OnCallPage,
+  PoliciesPage,
+  ServersPage,
+  useMonitoring,
+} from "./Monitoring";
 
 type ThemeMode = "light" | "dark" | "system";
 type AccentTheme = "blue" | "indigo" | "emerald" | "violet" | "rose";
@@ -205,7 +218,7 @@ type Article = {
   unhelpful: number;
 };
 
-const USERS: User[] = [
+export const USERS: User[] = [
   {
     id: "u1",
     name: "Tanjim Islam",
@@ -883,6 +896,21 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
     ],
   },
   {
+    label: "Monitoring",
+    items: [
+      { id: "servers", label: "Servers", icon: Server },
+      { id: "healthchecks", label: "Healthchecks", icon: HeartPulse },
+    ],
+  },
+  {
+    label: "Incident management",
+    items: [
+      { id: "incidents", label: "Incidents", icon: Siren },
+      { id: "policies", label: "Escalation policies", icon: Route },
+      { id: "oncall", label: "On-call", icon: PhoneCall },
+    ],
+  },
+  {
     label: "Team",
     items: [
       { id: "users", label: "Members", icon: Users },
@@ -911,6 +939,11 @@ const PAGE_SEARCH: Record<string, { placeholder: string; jump?: boolean }> = {
   files: { placeholder: "Search files" },
   settings: { placeholder: "Search tickets", jump: true },
   knowledge: { placeholder: "Search articles" },
+  servers: { placeholder: "Search servers" },
+  incidents: { placeholder: "Search incidents" },
+  oncall: { placeholder: "Search tickets", jump: true },
+  policies: { placeholder: "Search tickets", jump: true },
+  healthchecks: { placeholder: "Search healthchecks" },
 };
 
 function useLocalTickets() {
@@ -970,7 +1003,7 @@ const AVATAR_GRADIENTS = [
 const avatarGradient = (id: string) =>
   AVATAR_GRADIENTS[(Number(id.replace(/\D/g, "")) || 0) % AVATAR_GRADIENTS.length];
 
-function Avatar({ user, size = "md" }: { user?: User; size?: "sm" | "md" | "lg" }) {
+export function Avatar({ user, size = "md" }: { user?: User; size?: "sm" | "md" | "lg" }) {
   return (
     <span
       className={`avatar avatar-${size} ${user ? "" : "avatar-empty"}`}
@@ -1406,7 +1439,7 @@ type TabItem<T extends string> = {
   danger?: boolean;
 };
 
-function Tabs<T extends string>({
+export function Tabs<T extends string>({
   items,
   value,
   onChange,
@@ -1436,7 +1469,7 @@ function Tabs<T extends string>({
   );
 }
 
-function StatStrip({
+export function StatStrip({
   items,
 }: {
   items: { label: string; value: ReactNode; hint: ReactNode; tone?: string }[];
@@ -4423,7 +4456,7 @@ function FilesPage({
   );
 }
 
-function EmptyState({
+export function EmptyState({
   title,
   text,
   icon: Icon = Archive,
@@ -7290,6 +7323,21 @@ export default function App() {
     }
   });
   useEffect(() => localStorage.setItem("issudesk-articles", JSON.stringify(articles)), [articles]);
+  const monitoring = useMonitoring((title, body) =>
+    setNotifications((current) => [
+      {
+        id: crypto.randomUUID(),
+        userId: "u1",
+        kind: "status",
+        title,
+        body,
+        time: "Just now",
+        unread: true,
+        replies: [],
+      },
+      ...current,
+    ]),
+  );
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const pendingGo = useRef(0);
   const [search, setSearch] = useState("");
@@ -7510,6 +7558,63 @@ export default function App() {
         query={search}
       />
     );
+  else if (page === "servers")
+    content = (
+      <ServersPage
+        monitoring={monitoring}
+        canEdit={currentUser.role !== "Reporter"}
+        query={search}
+        onOpenIncidents={() => goTo("incidents")}
+      />
+    );
+  else if (page === "incidents")
+    content = (
+      <IncidentsPage
+        monitoring={monitoring}
+        canEdit={currentUser.role !== "Reporter"}
+        query={search}
+        currentUserName={currentUser.name}
+        onOpenTicket={(ticketId) => setSelectedId(ticketId)}
+        onCreateTicket={(incident, assigneeId) => {
+          const ticket: Ticket = {
+            id: nextId,
+            title: incident.title,
+            description: `${incident.detail} Raised from incident ${incident.id}.`,
+            category: "Other",
+            priority: "Critical",
+            module: "Infrastructure",
+            reporterId: currentUser.id,
+            assigneeId,
+            createdAt: iso(0),
+            dueDate: iso(settings.sla.Critical),
+            status: assigneeId ? "Assigned" : "New",
+            attachments: [],
+            tags: ["incident"],
+            history: [
+              makeHistory(currentUser.id, `created this ticket from ${incident.id}`, "created", 0),
+            ],
+          };
+          setTickets((items) => [ticket, ...items]);
+          return ticket.id;
+        }}
+      />
+    );
+  else if (page === "healthchecks")
+    content = (
+      <HealthchecksPage
+        monitoring={monitoring}
+        canEdit={currentUser.role !== "Reporter"}
+        query={search}
+      />
+    );
+  else if (page === "policies")
+    content = (
+      <PoliciesPage monitoring={monitoring} canEdit={currentUser.role !== "Reporter"} />
+    );
+  else if (page === "oncall")
+    content = (
+      <OnCallPage monitoring={monitoring} canEdit={currentUser.role !== "Reporter"} />
+    );
   else if (page === "knowledge")
     content = (
       <KnowledgePage
@@ -7553,6 +7658,7 @@ export default function App() {
           inbox: unreadNotificationCount,
           notifications: notifications.length,
           tickets: tickets.length,
+          incidents: monitoring.openIncidents.length,
           "my-tickets": tickets.filter(
             (ticket) =>
               ticket.assigneeId === currentUser.id &&
