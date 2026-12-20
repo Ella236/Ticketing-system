@@ -1,4 +1,6 @@
 import {
+  type Dispatch,
+  type SetStateAction,
   CSSProperties,
   FormEvent,
   ReactNode,
@@ -104,6 +106,7 @@ import {
   ServersPage,
   useMonitoring,
 } from "./Monitoring";
+import { AuthScreen, ProfileMenu, ProfileModal, readSession, withAccounts, writeSession } from "./Auth";
 import { IconSwap, QuickActions, Select, UiRuntime, confetti, dissolveClear, toast } from "./ui";
 
 type ThemeMode = "light" | "dark" | "system";
@@ -134,7 +137,7 @@ type NotificationItem = {
 type Priority = "Low" | "Medium" | "High" | "Critical";
 type Status = "New" | "Assigned" | "In Progress" | "On Hold" | "In Review" | "Resolved" | "Closed";
 
-type User = {
+export type User = {
   id: string;
   name: string;
   role: Role;
@@ -1070,8 +1073,8 @@ function Sidebar({
   resolvedTheme,
   onToggleTheme,
   currentUser,
-  setCurrentUser,
-  members,
+  onProfile,
+  onSignOut,
 }: {
   page: string;
   setPage: (page: string) => void;
@@ -1085,8 +1088,8 @@ function Sidebar({
   resolvedTheme: "light" | "dark";
   onToggleTheme: () => void;
   currentUser: User;
-  setCurrentUser: (id: string) => void;
-  members: User[];
+  onProfile: () => void;
+  onSignOut: () => void;
 }) {
   const [closedGroups, setClosedGroups] = useState<Record<string, boolean>>({});
   const navigate = (id: string) => {
@@ -1166,25 +1169,13 @@ function Sidebar({
             <CircleHelp size={16} strokeWidth={1.75} />
             <span>Help & support</span>
           </button>
-          <label className="user-switcher" title="Switch demo user">
-            <Avatar user={currentUser} size="md" />
-            <span>
-              <b>{currentUser.name}</b>
-              <small>{currentUser.role === "Agent" ? "User" : currentUser.role}</small>
-            </span>
-            <ChevronsUpDown size={14} />
-            <Select
-              value={currentUser.id}
-              onChange={(event) => setCurrentUser(event.target.value)}
-              aria-label="Switch demo user"
-            >
-              {members.map((user) => (
-                <option value={user.id} key={user.id}>
-                  {user.name} — {user.role === "Agent" ? "User" : user.role}
-                </option>
-              ))}
-            </Select>
-          </label>
+          <ProfileMenu
+            user={currentUser}
+            onProfile={onProfile}
+            onNavigate={navigate}
+            onShortcuts={onHelp}
+            onSignOut={onSignOut}
+          />
         </div>
       </aside>
     </>
@@ -7242,8 +7233,60 @@ function ShortcutsModal({ onClose }: { onClose: () => void }) {
 }
 
 export default function App() {
+  const [members, setMembers] = useState<User[]>(() => withAccounts(USERS));
+  const [sessionId, setSessionId] = useState<string | null>(readSession);
+  const user = members.find((item) => item.id === sessionId && item.status !== "Deactivated");
+  // The workspace applies the theme itself; the sign-in screen needs it too.
+  useEffect(() => {
+    if (user) return;
+    const mode = localStorage.getItem("issudesk-theme-mode");
+    const dark =
+      mode === "dark" || (mode === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+    document.documentElement.dataset.theme = dark ? "dark" : "light";
+    document.documentElement.dataset.accent = localStorage.getItem("issudesk-theme-accent") ?? "violet";
+  }, [user]);
+  if (!user)
+    return (
+      <>
+        <AuthScreen
+          members={members}
+          onCreate={(created) => setMembers((current) => [...current, created])}
+          onSignIn={(id, remember) => {
+            writeSession(id, remember);
+            setSessionId(id);
+          }}
+        />
+        <UiRuntime />
+      </>
+    );
+  return (
+    <Workspace
+      key={user.id}
+      userId={user.id}
+      members={members}
+      setMembers={setMembers}
+      onSignOut={() => {
+        writeSession(null);
+        setSessionId(null);
+        toast("Signed out");
+      }}
+    />
+  );
+}
+
+function Workspace({
+  userId,
+  members,
+  setMembers,
+  onSignOut,
+}: {
+  userId: string;
+  members: User[];
+  setMembers: Dispatch<SetStateAction<User[]>>;
+  onSignOut: () => void;
+}) {
   const [tickets, setTickets] = useLocalTickets();
-  const [members, setMembers] = useState(USERS);
+  const [profileOpen, setProfileOpen] = useState(false);
   const [notifications, setNotifications] = useState<NotificationItem[]>(NOTIFICATIONS);
   const [activeInboxId, setActiveInboxId] = useState<string | null>(NOTIFICATIONS[0]?.id ?? null);
   const [filePreviews, setFilePreviews] = useState<Record<string, UploadedFileMeta>>({});
@@ -7287,7 +7330,6 @@ export default function App() {
     localStorage.setItem("issudesk-theme-accent", accent);
   }, [resolvedTheme, themeMode, accent]);
   const [page, setPage] = useState("home");
-  const [userId, setUserId] = useState("u1");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
@@ -7705,8 +7747,8 @@ export default function App() {
         onToggleTheme={() => setThemeMode(resolvedTheme === "dark" ? "light" : "dark")}
         onHelp={() => setShortcutsOpen(true)}
         currentUser={currentUser}
-        setCurrentUser={setUserId}
-        members={members}
+        onProfile={() => setProfileOpen(true)}
+        onSignOut={onSignOut}
       />
       <div className="app-main">
         <Header
@@ -7832,7 +7874,16 @@ export default function App() {
         />
       )}
       {shortcutsOpen && <ShortcutsModal onClose={() => setShortcutsOpen(false)} />}
-      {!selected && !creating && !inviting && !shortcutsOpen && !previewFile && (
+      {profileOpen && (
+        <ProfileModal
+          user={currentUser}
+          onClose={() => setProfileOpen(false)}
+          onSave={(saved) =>
+            setMembers((current) => current.map((item) => (item.id === saved.id ? saved : item)))
+          }
+        />
+      )}
+      {!profileOpen && !selected && !creating && !inviting && !shortcutsOpen && !previewFile && (
         <QuickActions
           actions={[
             {
