@@ -21,7 +21,7 @@ import {
   Ticket as TicketIcon,
   UserRound,
   X,
-} from "lucide-react";
+} from "./icons";
 import { Avatar, type User } from "./App";
 import { IconSwap, Select, shake, toast } from "./ui";
 

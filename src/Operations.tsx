@@ -1,7 +1,7 @@
 // Release management and banking operations monitoring.
 // There is no deployment pipeline or core-banking feed behind this app, so
 // deployments and anomalies are generated in the browser. Both pages say so.
-import { type LucideIcon } from "lucide-react";
+import { type IconType } from "./icons";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeftRight,
@@ -35,7 +35,7 @@ import {
   Undo2,
   X,
   Zap,
-} from "lucide-react";
+} from "./icons";
 import { Avatar, EmptyState, StatStrip, Tabs, type User } from "./App";
 import { Select, confetti, shake, toast } from "./ui";
 
@@ -157,7 +157,7 @@ type Anomaly = {
   note?: string;
 };
 
-const AREAS: { id: Area; icon: LucideIcon; steps: string[] }[] = [
+const AREAS: { id: Area; icon: IconType; steps: string[] }[] = [
   {
     id: "Transactions",
     icon: ArrowLeftRight,
@@ -732,7 +732,7 @@ export function useOperations(memberIds: string[], notify: (title: string, body:
 export type Operations = ReturnType<typeof useOperations>;
 
 // ───────────────────────── Banking UI ─────────────────────────
-const SEVERITY_ICON: Record<Severity, LucideIcon> = { Critical: OctagonAlert, High: TriangleAlert, Medium: CircleAlert };
+const SEVERITY_ICON: Record<Severity, IconType> = { Critical: OctagonAlert, High: TriangleAlert, Medium: CircleAlert };
 function SeverityBadge({ severity }: { severity: Severity }) {
   const Icon = SEVERITY_ICON[severity];
   return (
@@ -1474,7 +1474,7 @@ function HourlyChart({ anomalies, now }: { anomalies: Anomaly[]; now: number }) 
 }
 
 // ───────────────────────── Releases UI ─────────────────────────
-const DEPLOY_ICON: Record<DeployStatus, LucideIcon> = {
+const DEPLOY_ICON: Record<DeployStatus, IconType> = {
   Succeeded: CircleCheck,
   Failed: CircleX,
   "In progress": LoaderCircle,

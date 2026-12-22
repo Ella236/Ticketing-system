@@ -49,7 +49,7 @@ import {
   LifeBuoy,
   List,
   Lock,
-  type LucideIcon,
+  type IconType,
   Menu,
   MessageSquare,
   Monitor,
@@ -100,7 +100,7 @@ import {
   Landmark,
   Rocket,
   Route,
-} from "lucide-react";
+} from "./icons";
 import {
   HealthchecksPage,
   IncidentsPage,
@@ -1045,7 +1045,7 @@ type SortKey =
   | "category";
 type SortState = { key: SortKey; dir: 1 | -1 } | null;
 
-type NavItem = { id: string; label: string; icon: LucideIcon };
+type NavItem = { id: string; label: string; icon: IconType };
 
 const NAV_TOP: NavItem[] = [
   { id: "home", label: "Home", icon: Home },
@@ -1617,7 +1617,7 @@ type TabItem<T extends string> = {
   id: T;
   label: string;
   count?: number;
-  icon?: LucideIcon;
+  icon?: IconType;
   danger?: boolean;
 };
 
@@ -2340,7 +2340,7 @@ function TicketTable({
   onSort?: (key: SortKey) => void;
 }) {
   const selectable = Boolean(picked && onTogglePick && onToggleAll);
-  const head = (key: SortKey, Icon: LucideIcon, label: string) => (
+  const head = (key: SortKey, Icon: IconType, label: string) => (
     <th
       aria-sort={sort?.key === key ? (sort.dir === 1 ? "ascending" : "descending") : undefined}
     >
@@ -3065,7 +3065,7 @@ const NOTIFICATIONS: NotificationItem[] = [
   },
 ];
 
-const NOTIFICATION_ICONS: Record<NotificationItem["kind"], LucideIcon> = {
+const NOTIFICATION_ICONS: Record<NotificationItem["kind"], IconType> = {
   mention: AtSign,
   assignment: UserRound,
   comment: MessageSquare,

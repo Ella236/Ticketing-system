@@ -27,7 +27,7 @@ import {
   Trash2,
   UserPlus,
   X,
-} from "lucide-react";
+} from "./icons";
 import { Avatar, EmptyState, type User } from "./App";
 import { shake, toast } from "./ui";
 

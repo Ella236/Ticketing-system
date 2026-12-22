@@ -18,7 +18,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { createPortal } from "react-dom";
-import { AlertCircle, Check, ChevronDown, Info, Plus, X } from "lucide-react";
+import { AlertCircle, Check, ChevronDown, Info, Plus, X } from "./icons";
 
 const reducedMotion = () =>
   typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;

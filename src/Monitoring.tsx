@@ -35,7 +35,7 @@ import {
   Trash2,
   Users,
   X,
-} from "lucide-react";
+} from "./icons";
 import { Avatar, EmptyState, StatStrip, Tabs, USERS } from "./App";
 import { IconSwap, Select, Skeleton, confetti, shake, toast, useLoading } from "./ui";
 
