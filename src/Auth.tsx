@@ -7,21 +7,24 @@ import { createPortal } from "react-dom";
 import {
   AlertCircle,
   ArrowLeft,
+  ArrowRight,
+  AtSign,
   ChevronsUpDown,
   Eye,
   EyeOff,
-  HeartPulse,
   Keyboard,
   LifeBuoy,
+  LoaderCircle,
+  Lock,
   LogOut,
-  PhoneCall,
+  ShieldCheck,
   Settings as SettingsIcon,
   Ticket as TicketIcon,
   UserRound,
   X,
 } from "./icons";
 import { Avatar, type User } from "./App";
-import { IconSwap, Select, shake, toast } from "./ui";
+import { Select, shake, toast } from "./ui";
 
 const MIN_PASSWORD = 8;
 const initialsOf = (name: string) =>
@@ -34,238 +37,344 @@ const initialsOf = (name: string) =>
     .toUpperCase();
 
 // ───────────────────────── Sign-in screens ─────────────────────────
-type Mode = "signin" | "signup" | "reset";
+type AuthStep = "signin" | "signup" | "reset-email" | "reset-password" | "verify-email";
+
+const authCopy = {
+  signin: {
+    title: "Sign in to IssuDesk",
+    description: "Use your work email to access your workspace.",
+    submit: "Sign in",
+    pending: "Signing in…",
+    error: "Check your email and password and try again.",
+    icon: Lock,
+  },
+  signup: {
+    title: "Create your account",
+    description: "Use the work email associated with your workspace.",
+    submit: "Create account",
+    pending: "Creating account…",
+    error: "Could not create your account. Try signing in or ask your workspace admin for access.",
+    icon: UserRound,
+  },
+  "reset-email": {
+    title: "Reset your password",
+    description: "Enter the email address you use for IssuDesk.",
+    submit: "Send reset code",
+    pending: "Sending code…",
+    error: "Could not send a reset code. Check your email or contact your workspace admin.",
+    icon: AtSign,
+  },
+  "reset-password": {
+    title: "Choose a new password",
+    description: "Enter the reset code sent to",
+    submit: "Save new password",
+    pending: "Saving password…",
+    error: "Could not reset your password. Check your code and try again.",
+    icon: Lock,
+  },
+  "verify-email": {
+    title: "Verify your email",
+    description: "Enter the verification code sent to",
+    submit: "Verify email",
+    pending: "Verifying email…",
+    error: "Could not verify your email. Check your code and try again.",
+    icon: ShieldCheck,
+  },
+} as const;
+
+function AuthBrand({ className = "" }: { className?: string }) {
+  return (
+    <div className={`auth-brand ${className}`}>
+      <span className="brand-mark" aria-hidden="true" />
+      IssuDesk
+    </div>
+  );
+}
 
 function PasswordField({
   label,
   value,
   onChange,
-  autoComplete,
-  hint,
+  isNew,
   action,
 }: {
   label: string;
   value: string;
   onChange: (value: string) => void;
-  autoComplete: string;
-  hint?: ReactNode;
+  isNew: boolean;
   action?: ReactNode;
 }) {
   const [visible, setVisible] = useState(false);
   return (
-    <label className="auth-field">
-      <span>
-        {label}
-        {action}
-      </span>
-      <span className="auth-password">
+    <div className="auth-field">
+      <label htmlFor="auth-password">{label}</label>
+      <div className="auth-control auth-password">
+        <Lock className="auth-field-icon" size={17} aria-hidden="true" />
         <input
+          id="auth-password"
+          name="password"
           type={visible ? "text" : "password"}
           required
+          minLength={isNew ? MIN_PASSWORD : undefined}
+          maxLength={isNew ? 128 : undefined}
+          autoComplete={isNew ? "new-password" : "current-password"}
+          aria-describedby={isNew ? "auth-password-hint" : undefined}
+          placeholder={isNew ? "Choose a password" : "Enter your password"}
           value={value}
-          autoComplete={autoComplete}
           onChange={(event) => onChange(event.target.value)}
         />
         <button
           type="button"
-          className="icon-button"
+          className="auth-password-toggle"
           aria-label={visible ? "Hide password" : "Show password"}
-          aria-pressed={visible}
           onClick={() => setVisible(!visible)}
         >
-          <IconSwap swapKey={String(visible)}>{visible ? <EyeOff size={15} /> : <Eye size={15} />}</IconSwap>
+          {visible ? <EyeOff size={18} aria-hidden="true" /> : <Eye size={18} aria-hidden="true" />}
         </button>
-      </span>
-      {hint && <small>{hint}</small>}
-    </label>
+      </div>
+      {action}
+      {isNew && <small id="auth-password-hint">Use 8–128 characters.</small>}
+    </div>
   );
 }
 
 export function AuthScreen() {
   const { signIn } = useAuthActions();
-  const invitedEmail = new URLSearchParams(location.search).get("invite");
-  const [mode, setMode] = useState<Mode>(invitedEmail ? "signup" : "signin");
+  const [invitedEmail] = useState(() => new URLSearchParams(window.location.search).get("invite"));
+  const [step, setStep] = useState<AuthStep>(invitedEmail ? "signup" : "signin");
+  const [verificationSource, setVerificationSource] = useState<"signin" | "signup">("signin");
   const [name, setName] = useState("");
   const [email, setEmail] = useState(invitedEmail ?? "");
   const [password, setPassword] = useState("");
   const [remember, setRemember] = useState(true);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [resetFor, setResetFor] = useState(false);
-  const [verifying, setVerifying] = useState(false);
   const [code, setCode] = useState("");
+  const form = useRef<HTMLFormElement>(null);
+  const previousStep = useRef(step);
 
-  const go = (next: Mode) => {
-    setMode(next);
+  useEffect(() => {
+    if (previousStep.current === step) return;
+    previousStep.current = step;
+    form.current?.querySelector<HTMLInputElement>("input")?.focus();
+  }, [step]);
+
+  const go = (next: AuthStep) => {
+    setStep(next);
     setError("");
     setPassword("");
-    setResetFor(false);
-    setVerifying(false);
     setCode("");
   };
-  const submit = async (event: FormEvent) => {
+
+  const copy = authCopy[step];
+  const StepIcon = copy.icon;
+  const needsCode = step === "reset-password" || step === "verify-email";
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (busy) return;
     setError("");
-    setBusy(true);
     const address = email.trim().toLowerCase();
+    const cleanName = name.trim();
+    const cleanCode = code.trim();
+    if (step === "signup" && cleanName.length < 2) {
+      setError("Enter your full name.");
+      form.current?.querySelector<HTMLInputElement>("#auth-name")?.focus();
+      return;
+    }
+    if (needsCode && !cleanCode) {
+      setError("Enter the code from your email.");
+      form.current?.querySelector<HTMLInputElement>("#auth-code")?.focus();
+      return;
+    }
+
+    setBusy(true);
+    let signingIn = false;
     try {
-      if (!verifying && mode === "signup" && name.trim().length < 2) throw new Error("Enter your full name.");
-      if (!verifying && (mode === "signup" || resetFor) && (password.length < MIN_PASSWORD || password.length > 128))
-        throw new Error("Use between 8 and 128 characters for your password.");
-      setRememberSession(mode !== "signin" || remember);
-      if (verifying) await signIn("password", { flow: "email-verification", email: address, code: code.trim() });
-      else if (mode === "signin" || mode === "signup") {
-        const { signingIn } = await signIn("password", {
-          flow: mode === "signin" ? "signIn" : "signUp", email: address, password,
-          ...(mode === "signup" ? { name: name.trim() } : {}),
-        });
-        if (!signingIn) setVerifying(true);
-      }
-      else if (resetFor) await signIn("password", { flow: "reset-verification", email: address, code: code.trim(), newPassword: password });
-      else {
+      if (step === "signin" || step === "signup") {
+        setRememberSession(step === "signup" || remember);
+        ({ signingIn } = await signIn("password", {
+          flow: step === "signin" ? "signIn" : "signUp",
+          email: address,
+          password,
+          ...(step === "signup" ? { name: cleanName } : {}),
+        }));
+        if (!signingIn) {
+          setVerificationSource(step);
+          setEmail(address);
+          go("verify-email");
+        }
+      } else if (step === "reset-email") {
         await signIn("password", { flow: "reset", email: address });
-        setResetFor(true);
+        setEmail(address);
+        go("reset-password");
+      } else {
+        if (step === "reset-password") setRememberSession(true);
+        ({ signingIn } = await signIn("password", step === "verify-email"
+          ? { flow: "email-verification", email: address, code: cleanCode }
+          : { flow: "reset-verification", email: address, code: cleanCode, newPassword: password }));
+        if (!signingIn) setError(copy.error);
       }
-    } catch (error) {
-      const validation = error instanceof Error && ["Enter your full name.", "Use between 8 and 128 characters for your password."].includes(error.message);
-      setError(validation ? error.message : errorText(error, verifying ? "Could not verify the code. Check it and try again." : mode === "signin"
-        ? "That email and password do not match an account."
-        : mode === "signup" ? "Could not create this account. Try signing in if it already exists."
-        : "Could not reset your password. Check the code or contact your administrator."));
+    } catch (cause) {
+      setError(errorText(cause, copy.error));
     } finally {
-      setBusy(false);
+      if (!signingIn) setBusy(false);
     }
   };
 
-  const title =
-    verifying ? "Verify your email" : mode === "signin" ? "Sign in to IssuDesk" : mode === "signup" ? "Create your account" : "Reset your password";
-  const lead =
-    verifying ? `Enter the code sent to ${email}.` : mode === "signin"
-      ? "Welcome back. Enter your details to open the workspace."
-      : mode === "signup"
-        ? "You join as a reporter. An admin can change your role later."
-        : resetFor
-          ? `Choose a new password for ${email}.`
-          : "Enter the email you sign in with.";
   return (
-    <div className="auth">
-      <aside className="auth-side">
-        <div className="auth-brand">
-          <i className="brand-mark" />
-          IssuDesk
-        </div>
-        <div>
-          <h2>Tickets, incidents and on-call in one desk.</h2>
-          <ul>
-            <li>
-              <TicketIcon size={16} strokeWidth={1.75} />
-              Track every request from report to resolution, with targets and automations.
-            </li>
-            <li>
-              <HeartPulse size={16} strokeWidth={1.75} />
-              Watch servers and scheduled jobs, and open an incident when one goes quiet.
-            </li>
-            <li>
-              <PhoneCall size={16} strokeWidth={1.75} />
-              Page whoever is on call, and escalate when nobody answers.
-            </li>
-          </ul>
-        </div>
-        <p className="auth-foot">
-          <LifeBuoy size={14} strokeWidth={1.75} /> Need help getting in? Ask your workspace admin.
-        </p>
+    <div className="auth-screen">
+      <aside className="auth-panel">
+        <AuthBrand />
+        <h2>Tickets, incidents <span>and on-call</span></h2>
+        <img
+          className="auth-art"
+          src={`${import.meta.env.BASE_URL}issudesk-sign-in.webp`}
+          alt=""
+          width={900}
+          height={900}
+          fetchPriority="high"
+        />
       </aside>
-      <main className="auth-main">
-        <form className="auth-card" onSubmit={submit}>
-          {mode !== "signin" && (
-            <button type="button" className="auth-back" onClick={() => go("signin")}>
-              <ArrowLeft size={14} /> Back to sign in
-            </button>
-          )}
-          <h1>{title}</h1>
-          <p className="auth-lead">{lead}</p>
 
-          {!verifying && mode === "signup" && (
-            <label className="auth-field" data-field="name">
-              <span>Full name</span>
-              <input
-                required
-                autoFocus
-                autoComplete="name"
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-              />
-            </label>
-          )}
-          {!verifying && !(mode === "reset" && resetFor) && (
-            <label className="auth-field" data-field="email">
-              <span>{mode === "signup" ? "Work email" : "Email"}</span>
-              <input
-                type="email"
-                required
-                autoFocus={mode !== "signup"}
-                autoComplete="email"
-                placeholder="you@company.com"
-                value={email}
-                onChange={(event) => setEmail(event.target.value)}
-              />
-            </label>
-          )}
-          {(verifying || mode === "reset" && resetFor) && (
-            <label className="auth-field">
-              <span>Verification code</span>
-              <input autoComplete="one-time-code" required value={code} onChange={(event) => setCode(event.target.value)} />
-            </label>
-          )}
-          {!verifying && (mode !== "reset" || resetFor) && (
-            <div data-field="password">
-              <PasswordField
-                label={mode === "signin" ? "Password" : mode === "signup" ? "Create a password" : "New password"}
-                value={password}
-                onChange={setPassword}
-                autoComplete={mode === "signin" ? "current-password" : "new-password"}
-                hint={mode === "signin" ? undefined : `At least ${MIN_PASSWORD} characters.`}
-                action={
-                  mode === "signin" && (
-                    <button type="button" className="auth-link" onClick={() => go("reset")}>
+      <main className="auth-access">
+        <AuthBrand className="auth-mobile-brand" />
+        <div className="auth-access-center">
+          <form className="auth-card" ref={form} onSubmit={submit} aria-labelledby="auth-title" aria-busy={busy}>
+            {step !== "signin" && (
+              <button type="button" className="auth-back" onClick={() => go("signin")} disabled={busy}>
+                <ArrowLeft size={16} aria-hidden="true" /> Back to sign in
+              </button>
+            )}
+
+            <header className="auth-heading">
+              <span className="auth-step-icon"><StepIcon size={23} aria-hidden="true" /></span>
+              <h1 id="auth-title">{copy.title}</h1>
+              <p className="auth-lead">
+                {copy.description}
+                {needsCode && <> <strong>{email}</strong>.</>}
+              </p>
+            </header>
+
+            <fieldset className="auth-fields" disabled={busy}>
+              {step === "signup" && (
+                <div className="auth-field">
+                  <label htmlFor="auth-name">Full name</label>
+                  <div className="auth-control">
+                    <UserRound className="auth-field-icon" size={17} aria-hidden="true" />
+                    <input
+                      id="auth-name"
+                      name="name"
+                      required
+                      maxLength={100}
+                      autoComplete="name"
+                      placeholder="Your full name"
+                      value={name}
+                      onChange={(event) => setName(event.target.value)}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {!needsCode && (
+                <div className="auth-field">
+                  <label htmlFor="auth-email">Work email</label>
+                  <div className="auth-control">
+                    <AtSign className="auth-field-icon" size={17} aria-hidden="true" />
+                    <input
+                      id="auth-email"
+                      name="email"
+                      type="email"
+                      required
+                      maxLength={254}
+                      autoComplete={step === "signin" ? "username" : "email"}
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      placeholder="you@company.com"
+                      value={email}
+                      onChange={(event) => setEmail(event.target.value)}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {needsCode && (
+                <div className="auth-field">
+                  <label htmlFor="auth-code">Verification code</label>
+                  <div className="auth-control">
+                    <ShieldCheck className="auth-field-icon" size={17} aria-hidden="true" />
+                    <input
+                      id="auth-code"
+                      name="code"
+                      type="text"
+                      required
+                      autoComplete="one-time-code"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      placeholder="Enter your code"
+                      value={code}
+                      onChange={(event) => setCode(event.target.value)}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    className="auth-link auth-field-action"
+                    onClick={() => go(step === "verify-email" ? verificationSource : "reset-email")}
+                  >
+                    Change email
+                  </button>
+                </div>
+              )}
+
+              {(step === "signin" || step === "signup" || step === "reset-password") && (
+                <PasswordField
+                  key={step}
+                  label={step === "signin" ? "Password" : step === "signup" ? "Create a password" : "New password"}
+                  value={password}
+                  onChange={setPassword}
+                  isNew={step !== "signin"}
+                  action={step === "signin" && (
+                    <button type="button" className="auth-link auth-field-action" onClick={() => go("reset-email")}>
                       Forgot password?
                     </button>
-                  )
-                }
-              />
-            </div>
-          )}
-          {!verifying && mode === "signin" && (
-            <label className="auth-check">
-              <input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} />
-              Keep me signed in on this browser
-            </label>
-          )}
-          {error && (
-            <p className="auth-error" role="alert">
-              <AlertCircle size={14} strokeWidth={1.75} /> {error}
-            </p>
-          )}
-          <button className="button button-primary auth-submit" disabled={busy}>
-            {verifying ? "Verify email" : mode === "signin"
-              ? "Sign in"
-              : mode === "signup"
-                ? "Create account"
-                : resetFor
-                  ? "Save new password"
-                  : "Continue"}
-          </button>
-          {!verifying && mode === "signin" && (
-            <p className="auth-switch">
-              New to IssuDesk?{" "}
-              <button type="button" className="auth-link" onClick={() => go("signup")}>
-                Create an account
-              </button>
-            </p>
-          )}
+                  )}
+                />
+              )}
 
-        </form>
+              {step === "signin" && (
+                <label className="auth-check">
+                  <input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} />
+                  Keep me signed in
+                </label>
+              )}
+            </fieldset>
+
+            {error && (
+              <p className="auth-error auth-feedback" role="alert">
+                <AlertCircle size={17} aria-hidden="true" /> {error}
+              </p>
+            )}
+
+            <button className="button button-primary auth-submit" type="submit" disabled={busy}>
+              {busy ? copy.pending : copy.submit}
+              {busy ? <LoaderCircle className="auth-spinner" size={18} aria-hidden="true" /> : <ArrowRight size={18} aria-hidden="true" />}
+            </button>
+
+            {step === "signin" && (
+              <p className="auth-switch">
+                New to IssuDesk?{" "}
+                <button type="button" className="auth-link" onClick={() => go("signup")} disabled={busy}>
+                  Create an account
+                </button>
+              </p>
+            )}
+          </form>
+        </div>
+
+        <footer className="auth-help">
+          <LifeBuoy size={17} aria-hidden="true" />
+          <p><strong>Need help?</strong> Contact your workspace admin.</p>
+        </footer>
       </main>
     </div>
   );
