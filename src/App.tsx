@@ -41,6 +41,7 @@ import {
   Folder,
   FolderPlus,
   Gauge,
+  ClipboardList,
   Hash,
   Home,
   Inbox,
@@ -96,6 +97,8 @@ import {
   Server,
   Siren,
   HeartPulse,
+  Landmark,
+  Rocket,
   Route,
 } from "lucide-react";
 import {
@@ -107,6 +110,8 @@ import {
   useMonitoring,
 } from "./Monitoring";
 import { AuthScreen, ProfileMenu, ProfileModal, readSession, withAccounts, writeSession } from "./Auth";
+import { ChatPage, useChat } from "./Chat";
+import { BankingPage, type OpsTicketRequest, ReleasesPage, useOperations } from "./Operations";
 import { IconSwap, QuickActions, Select, UiRuntime, confetti, dissolveClear, toast } from "./ui";
 
 type ThemeMode = "light" | "dark" | "system";
@@ -181,6 +186,23 @@ type Ticket = {
   timeLogged?: number;
   links?: TicketLink[];
   rating?: number;
+  meta?: TicketMeta;
+};
+// Details captured for the reporter when the ticket is created, so nobody has
+// to ask for them afterwards.
+type TicketSource = "Web form" | "Chat" | "Incident" | "Banking monitor" | "Release";
+type TicketMeta = {
+  source: TicketSource;
+  origin: string;
+  contactEmail: string;
+  team: string;
+  browser: string;
+  os: string;
+  screen: string;
+  timezone: string;
+  locale: string;
+  firstResponseDue: string;
+  autoFilled: string[];
 };
 
 type Subtask = { id: string; text: string; done: boolean };
@@ -725,6 +747,159 @@ const ruleTargetLabel = (rule: Pick<Rule, "action" | "target">) =>
     : rule.target;
 
 // Runs the enabled automation rules against a newly created ticket.
+const RESPONSE_HOURS: Record<Priority, number> = { Critical: 1, High: 4, Medium: 8, Low: 24 };
+const STARTER_STEPS: Record<string, string[]> = {
+  Bug: ["Reproduce the problem", "Find the cause", "Fix and verify with the reporter"],
+  "Access / Login": ["Confirm the member's identity", "Check role and approval status", "Restore access and confirm"],
+  Performance: ["Measure the slow step", "Find the bottleneck", "Confirm the improvement"],
+  "Feature Request": ["Clarify the need with the reporter", "Estimate the work", "Decide and reply"],
+  Other: ["Clarify what is needed", "Agree next steps with the reporter"],
+};
+function readEnvironment() {
+  const agent = navigator.userAgent;
+  const version = (pattern: RegExp) => agent.match(pattern)?.[1] ?? "";
+  const browser = /Edg\//.test(agent)
+    ? `Edge ${version(/Edg\/(\d+)/)}`
+    : /Firefox\//.test(agent)
+      ? `Firefox ${version(/Firefox\/(\d+)/)}`
+      : /Chrome\//.test(agent)
+        ? `Chrome ${version(/Chrome\/(\d+)/)}`
+        : /Safari\//.test(agent)
+          ? `Safari ${version(/Version\/(\d+)/)}`
+          : "Unknown browser";
+  const os = /Windows/.test(agent)
+    ? "Windows"
+    : /Android/.test(agent)
+      ? "Android"
+      : /iPhone|iPad/.test(agent)
+        ? "iOS"
+        : /Mac OS X/.test(agent)
+          ? "macOS"
+          : /Linux/.test(agent)
+            ? "Linux"
+            : "Unknown system";
+  return {
+    browser: browser.trim(),
+    os,
+    screen: `${window.screen.width} × ${window.screen.height}, window ${window.innerWidth} × ${window.innerHeight}`,
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "Unknown",
+    locale: navigator.language || "Unknown",
+  };
+}
+// Reads category, priority, module and tags out of free text. Used when a
+// ticket is raised from somewhere that has no form, such as a chat message.
+function inferFromText(text: string, knownTags: string[]) {
+  const lower = text.toLowerCase();
+  const category = /log ?in|password|access|locked out|permission|cannot reach|can't reach/.test(lower)
+    ? "Access / Login"
+    : /slow|timeout|latency|late|performance|lag/.test(lower)
+      ? "Performance"
+      : /error|fail|bug|broken|crash|wrong|incorrect|mismatch|stuck/.test(lower)
+        ? "Bug"
+        : /feature|would like|could we|please add|request/.test(lower)
+          ? "Feature Request"
+          : undefined;
+  const priority: Priority | undefined = /outage|is down|critical|urgent|all members|all users|production/.test(lower)
+    ? "Critical"
+    : /blocked|cannot|can't|fails|failing|asap|stuck/.test(lower)
+      ? "High"
+      : undefined;
+  const hints: [RegExp, string][] = [
+    [/\bsms\b/, "SMS Management"],
+    [/\botp\b|mobile/, "Mobile Banking"],
+    [/ledger/, "General Ledger"],
+    [/\bloan/, "Loan"],
+    [/\btill\b/, "Till Management"],
+    [/vault/, "Vault Management"],
+    [/fee|commission/, "Fees and Commission"],
+  ];
+  const module =
+    [...MODULES]
+      .sort((a, b) => b.length - a.length)
+      .find((name) => new RegExp(`\\b${name.toLowerCase().replace(/[^a-z ]/g, ".")}\\b`).test(lower)) ??
+    hints.find(([pattern]) => pattern.test(lower))?.[1];
+  return { category, priority, module, tags: knownTags.filter((tag) => lower.includes(tag.toLowerCase())) };
+}
+// Completes a new ticket: who to contact, what they were using, when a reply
+// is due, who owns it, and a first checklist. `given` lists what the person
+// chose themselves, so those values are left alone.
+function enrichTicket(
+  ticket: Ticket,
+  context: {
+    source: TicketSource;
+    origin: string;
+    reporter: User;
+    settings: WorkspaceSettings;
+    tickets: Ticket[];
+    members: User[];
+    given: ("category" | "priority" | "module" | "dueDate")[];
+  },
+): Ticket {
+  const { settings, given } = context;
+  const filled: string[] = ["Contact", "Environment", "Response target"];
+  const guess = inferFromText(`${ticket.title} ${ticket.description}`, settings.tags);
+  let next = { ...ticket };
+  if (!given.includes("category") && guess.category) {
+    next.category = guess.category;
+    filled.push("Category");
+  }
+  if (!given.includes("priority") && guess.priority) {
+    next.priority = guess.priority;
+    filled.push("Priority");
+  }
+  if (!given.includes("module") && guess.module) {
+    next.module = guess.module;
+    filled.push("Module");
+  }
+  if (!given.includes("dueDate")) {
+    next.dueDate = new Date(new Date(next.createdAt).getTime() + settings.sla[next.priority] * 86400000).toISOString();
+    filled.push("Due date");
+  }
+  const tags = [...new Set([...(next.tags ?? []), ...guess.tags])];
+  if (tags.length > (next.tags ?? []).length) filled.push("Tags");
+  next.tags = tags;
+  next = applyRules(next, settings.rules);
+  if (!next.assigneeId) {
+    const open = (id: string) =>
+      context.tickets.filter((item) => item.assigneeId === id && !["Resolved", "Closed"].includes(item.status)).length;
+    const owner = context.members
+      .filter((user) => user.status === "Active" && user.role === "Agent" && user.id !== context.reporter.id)
+      .sort((a, b) => open(a.id) - open(b.id))[0];
+    if (owner) {
+      next.assigneeId = owner.id;
+      next.status = "Assigned";
+      next.history = [
+        ...next.history,
+        makeHistory(context.reporter.id, `raised this ticket and it was assigned to ${owner.name} automatically (fewest open tickets)`, "assignment", 0),
+      ];
+      filled.push("Assignee");
+    }
+  }
+  if (!next.subtasks?.length) {
+    next.subtasks = (STARTER_STEPS[next.category] ?? STARTER_STEPS.Other).map((text) => ({
+      id: crypto.randomUUID(),
+      text,
+      done: false,
+    }));
+    filled.push("Checklist");
+  }
+  if (!(next.watchers ?? []).includes(context.reporter.id)) {
+    next.watchers = [...(next.watchers ?? []), context.reporter.id];
+    filled.push("Watchers");
+  }
+  next.meta = {
+    source: context.source,
+    origin: context.origin,
+    contactEmail: context.reporter.email,
+    team: context.reporter.team,
+    ...readEnvironment(),
+    firstResponseDue: new Date(
+      new Date(next.createdAt).getTime() + RESPONSE_HOURS[next.priority] * 3600000,
+    ).toISOString(),
+    autoFilled: filled,
+  };
+  return next;
+}
 function applyRules(ticket: Ticket, rules: Rule[]): Ticket {
   let next = ticket;
   for (const rule of rules) {
@@ -875,6 +1050,7 @@ type NavItem = { id: string; label: string; icon: LucideIcon };
 const NAV_TOP: NavItem[] = [
   { id: "home", label: "Home", icon: Home },
   { id: "inbox", label: "Inbox", icon: Inbox },
+  { id: "messages", label: "Messages", icon: MessageSquare },
   { id: "notifications", label: "Notifications", icon: Bell },
 ];
 
@@ -904,6 +1080,8 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
     items: [
       { id: "servers", label: "Servers", icon: Server },
       { id: "healthchecks", label: "Healthchecks", icon: HeartPulse },
+      { id: "banking", label: "Banking operations", icon: Landmark },
+      { id: "releases", label: "Releases", icon: Rocket },
     ],
   },
   {
@@ -932,6 +1110,7 @@ const PAGE_SEARCH: Record<string, { placeholder: string; jump?: boolean }> = {
   overview: { placeholder: "Search tickets", jump: true },
   reports: { placeholder: "Search tickets", jump: true },
   inbox: { placeholder: "Search inbox" },
+  messages: { placeholder: "Search this conversation" },
   notifications: { placeholder: "Search notifications" },
   tickets: { placeholder: "Search tickets" },
   "my-tickets": { placeholder: "Search my tickets" },
@@ -948,6 +1127,8 @@ const PAGE_SEARCH: Record<string, { placeholder: string; jump?: boolean }> = {
   oncall: { placeholder: "Search tickets", jump: true },
   policies: { placeholder: "Search tickets", jump: true },
   healthchecks: { placeholder: "Search healthchecks" },
+  banking: { placeholder: "Search anomalies and detection rules" },
+  releases: { placeholder: "Search deployments and versions" },
 };
 
 function useLocalTickets() {
@@ -4950,6 +5131,42 @@ function TicketDetail({
                 </div>
                 <div className="detail-section">
                   <div className="detail-section-head">
+                    <ClipboardList size={16} strokeWidth={1.75} /> Request details
+                    {ticket.meta && <em>Captured when the ticket was raised</em>}
+                  </div>
+                  <dl className="request-details">
+                    {(
+                      [
+                        ["Source", ticket.meta ? `${ticket.meta.source} · ${ticket.meta.origin}` : "Not recorded"],
+                        ["Contact", ticket.meta?.contactEmail ?? userById(ticket.reporterId)?.email ?? "Unknown"],
+                        ["Team", ticket.meta?.team ?? userById(ticket.reporterId)?.team ?? "Unknown"],
+                        ["Browser", ticket.meta?.browser],
+                        ["System", ticket.meta?.os],
+                        ["Screen", ticket.meta?.screen],
+                        ["Time zone", ticket.meta?.timezone],
+                        ["Language", ticket.meta?.locale],
+                        ["First reply due", ticket.meta && fullDate(ticket.meta.firstResponseDue)],
+                        ["Resolution due", fullDate(ticket.dueDate)],
+                      ] as [string, string | undefined][]
+                    )
+                      .filter((row) => row[1])
+                      .map(([label, value]) => (
+                        <div key={label}>
+                          <dt>{label}</dt>
+                          <dd title={value}>{value}</dd>
+                        </div>
+                      ))}
+                  </dl>
+                  {ticket.meta ? (
+                    <p className="request-auto">Filled in automatically: {ticket.meta.autoFilled.join(", ")}.</p>
+                  ) : (
+                    <p className="request-auto">
+                      This ticket was raised before details were captured automatically.
+                    </p>
+                  )}
+                </div>
+                <div className="detail-section">
+                  <div className="detail-section-head">
                     <ListChecks size={16} strokeWidth={1.75} /> Checklist
                     {subtasks.length > 0 && (
                       <em>
@@ -7416,6 +7633,14 @@ function Workspace({
       ...current,
     ]),
   );
+  const ops = useOperations(
+    members.filter((user) => user.role !== "Reporter" && user.status !== "Deactivated").map((user) => user.id),
+    (title, body) =>
+      setNotifications((current) => [
+        { id: crypto.randomUUID(), userId: "u1", kind: "status", title, body, time: "Just now", unread: true, replies: [] },
+        ...current,
+      ]),
+  );
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const pendingGo = useRef(0);
   const [search, setSearch] = useState("");
@@ -7500,6 +7725,19 @@ function Workspace({
       `TKT-${String(Math.max(0, ...tickets.map((ticket) => Number(ticket.id.split("-")[1]))) + 1).padStart(4, "0")}`,
     [tickets],
   );
+  const chat = useChat(currentUser.id);
+  // Every way of raising a ticket goes through here, so each one arrives with
+  // its contact, environment, targets, owner and checklist already filled in.
+  const addTicket = (
+    base: Ticket,
+    source: TicketSource,
+    origin: string,
+    given: ("category" | "priority" | "module" | "dueDate")[],
+  ) => {
+    const ticket = enrichTicket(base, { source, origin, reporter: currentUser, settings, tickets, members, given });
+    setTickets((items) => [ticket, ...items]);
+    return ticket;
+  };
   const updateTicket = (updated: Ticket) =>
     setTickets((items) => items.map((item) => (item.id === updated.id ? updated : item)));
   const toggleCompleteTicket = (ticket: Ticket) => {
@@ -7654,7 +7892,7 @@ function Workspace({
         currentUserName={currentUser.name}
         onOpenTicket={(ticketId) => setSelectedId(ticketId)}
         onCreateTicket={(incident, assigneeId) => {
-          const ticket: Ticket = {
+          const base: Ticket = {
             id: nextId,
             title: incident.title,
             description: `${incident.detail} Raised from incident ${incident.id}.`,
@@ -7672,7 +7910,7 @@ function Workspace({
               makeHistory(currentUser.id, `created this ticket from ${incident.id}`, "created", 0),
             ],
           };
-          setTickets((items) => [ticket, ...items]);
+          const ticket = addTicket(base, "Incident", incident.id, ["category", "priority", "module", "dueDate"]);
           return ticket.id;
         }}
       />
@@ -7685,13 +7923,80 @@ function Workspace({
         query={search}
       />
     );
-  else if (page === "policies")
+  else if (page === "banking" || page === "releases") {
+    const OpsPage = page === "banking" ? BankingPage : ReleasesPage;
+    content = (
+      <OpsPage
+        ops={ops}
+        currentUser={currentUser}
+        members={members}
+        tickets={tickets}
+        canEdit={currentUser.role !== "Reporter"}
+        query={search}
+        onOpenTicket={setSelectedId}
+        onCreateTicket={(request: OpsTicketRequest) =>
+          addTicket(
+            {
+              id: nextId,
+              title: request.title,
+              description: request.description,
+              category: request.category,
+              priority: request.priority,
+              module: request.module,
+              reporterId: currentUser.id,
+              createdAt: new Date().toISOString(),
+              dueDate: new Date().toISOString(),
+              status: "New",
+              attachments: [],
+              tags: request.tags,
+              history: [makeHistory(currentUser.id, `created this ticket from ${request.origin}`, "created", 0)],
+            },
+            request.source,
+            request.origin,
+            ["category", "priority", "module"],
+          ).id
+        }
+      />
+    );
+  } else if (page === "policies")
     content = (
       <PoliciesPage monitoring={monitoring} canEdit={currentUser.role !== "Reporter"} />
     );
   else if (page === "oncall")
     content = (
       <OnCallPage monitoring={monitoring} canEdit={currentUser.role !== "Reporter"} />
+    );
+  else if (page === "messages")
+    content = (
+      <ChatPage
+        chat={chat}
+        currentUser={currentUser}
+        members={members}
+        tickets={tickets}
+        query={search}
+        onOpenTicket={setSelectedId}
+        onCreateTicket={(title, description, origin) =>
+          addTicket(
+            {
+              id: nextId,
+              title,
+              description,
+              category: "Other",
+              priority: "Medium",
+              module: "Unsorted",
+              reporterId: currentUser.id,
+              createdAt: new Date().toISOString(),
+              dueDate: new Date().toISOString(),
+              status: "New",
+              attachments: [],
+              history: [makeHistory(currentUser.id, `created this ticket from a message in ${origin}`, "created", 0)],
+            },
+            "Chat",
+            origin,
+            [],
+          ).id
+        }
+      />
     );
   else if (page === "knowledge")
     content = (
@@ -7734,9 +8039,11 @@ function Workspace({
         onSearch={focusSearch}
         badges={{
           inbox: unreadNotificationCount,
+          messages: chat.unread,
           notifications: notifications.length,
           tickets: tickets.length,
           incidents: monitoring.openIncidents.length,
+          banking: ops.openAnomalies,
           "my-tickets": tickets.filter(
             (ticket) =>
               ticket.assigneeId === currentUser.id &&
@@ -7842,8 +8149,12 @@ function Workspace({
           onUploadFiles={registerUploadedFiles}
           settings={settings}
           onCreate={(created) => {
-            const ticket = applyRules(created, settings.rules);
-            setTickets((items) => [ticket, ...items]);
+            const ticket = addTicket(created, "Web form", `the ${page} page`, [
+              "category",
+              "priority",
+              "module",
+              "dueDate",
+            ]);
             setNotifications((current) => [
               {
                 id: crypto.randomUUID(),
@@ -7883,7 +8194,7 @@ function Workspace({
           }
         />
       )}
-      {!profileOpen && !selected && !creating && !inviting && !shortcutsOpen && !previewFile && (
+      {page !== "messages" && !profileOpen && !selected && !creating && !inviting && !shortcutsOpen && !previewFile && (
         <QuickActions
           actions={[
             {
