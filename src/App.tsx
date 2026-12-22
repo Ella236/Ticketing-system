@@ -1,6 +1,7 @@
+import { DEFAULT_PERMISSIONS } from "../shared/permissions";
 import {
-  type Dispatch,
-  type SetStateAction,
+  createContext,
+  useContext,
   CSSProperties,
   FormEvent,
   ReactNode,
@@ -109,7 +110,12 @@ import {
   ServersPage,
   useMonitoring,
 } from "./Monitoring";
-import { AuthScreen, ProfileMenu, ProfileModal, readSession, withAccounts, writeSession } from "./Auth";
+import { AuthScreen, ProfileMenu, ProfileModal } from "./Auth";
+import { useAuthActions, useAuthToken } from "@convex-dev/auth/react";
+import { useConvexAuth, useMutation, usePaginatedQuery, useQuery } from "convex/react";
+import { api } from "../convex/_generated/api";
+import { diff, errorText, fileEndpoint, runTask } from "./backend";
+import { DEFAULT_SETTINGS as SETTINGS_DEFAULTS, MODULES } from "../shared/ticketDefaults";
 import { ChatPage, useChat } from "./Chat";
 import { BankingPage, type OpsTicketRequest, ReleasesPage, useOperations } from "./Operations";
 import { IconSwap, QuickActions, Select, UiRuntime, confetti, dissolveClear, toast } from "./ui";
@@ -118,6 +124,7 @@ type ThemeMode = "light" | "dark" | "system";
 type AccentTheme = "blue" | "indigo" | "emerald" | "violet" | "rose";
 type Role = "Admin" | "Agent" | "Reporter";
 type UploadedFileMeta = {
+  id: string;
   name: string;
   size: number;
   type: string;
@@ -151,6 +158,7 @@ export type User = {
   email: string;
   team: "Product" | "Design" | "Engineering" | "Operations";
   lastActive: string;
+  owner?: boolean;
   status: "Active" | "Pending" | "Deactivated";
 };
 
@@ -179,6 +187,7 @@ type Ticket = {
   resolution?: string;
   holdReason?: string;
   attachments: string[];
+  files?: UploadedFileMeta[];
   history: HistoryItem[];
   tags?: string[];
   subtasks?: Subtask[];
@@ -242,98 +251,19 @@ type Article = {
   authorId: string;
   helpful: number;
   unhelpful: number;
+  myVote?: "up" | "down";
 };
 
-export const USERS: User[] = [
-  {
-    id: "u1",
-    name: "Tanjim Islam",
-    role: "Admin",
-    initials: "TI",
-    color: "#e5edff",
-    email: "hello@issudesk.app",
-    team: "Product",
-    lastActive: "Online",
-    status: "Active",
-  },
-  {
-    id: "u2",
-    name: "Sarah Chen",
-    role: "Agent",
-    initials: "SC",
-    color: "#f8e1e9",
-    email: "sarah@issudesk.app",
-    team: "Design",
-    lastActive: "Online",
-    status: "Active",
-  },
-  {
-    id: "u3",
-    name: "John Carter",
-    role: "Agent",
-    initials: "JC",
-    color: "#dcecf8",
-    email: "john@issudesk.app",
-    team: "Engineering",
-    lastActive: "22m ago",
-    status: "Active",
-  },
-  {
-    id: "u4",
-    name: "Emma Wilson",
-    role: "Agent",
-    initials: "EW",
-    color: "#dcf0ee",
-    email: "emma@issudesk.app",
-    team: "Design",
-    lastActive: "9m ago",
-    status: "Active",
-  },
-  {
-    id: "u5",
-    name: "Priya Patel",
-    role: "Reporter",
-    initials: "PP",
-    color: "#f8ecd6",
-    email: "priya@issudesk.app",
-    team: "Operations",
-    lastActive: "2h ago",
-    status: "Active",
-  },
-  {
-    id: "u6",
-    name: "Marcus Lee",
-    role: "Agent",
-    initials: "ML",
-    color: "#eee8fb",
-    email: "marcus@issudesk.app",
-    team: "Engineering",
-    lastActive: "4h ago",
-    status: "Active",
-  },
-  {
-    id: "u7",
-    name: "Lena Fischer",
-    role: "Admin",
-    initials: "LF",
-    color: "#e4f3ea",
-    email: "lena@issudesk.app",
-    team: "Product",
-    lastActive: "1d ago",
-    status: "Active",
-  },
-  {
-    id: "u8",
-    name: "Omar Haddad",
-    role: "Reporter",
-    initials: "OH",
-    color: "#fdebdc",
-    email: "omar@issudesk.app",
-    team: "Operations",
-    lastActive: "Invited today",
-    status: "Pending",
-  },
-];
+const PeopleContext = createContext<User[]>([]);
+export const usePeople = () => useContext(PeopleContext);
+const useUserLookup = () => {
+  const people = usePeople();
+  return (id?: string) => people.find(person => person.id === id);
+};
+const DEFAULT_SETTINGS: WorkspaceSettings = {
+  sla: { ...SETTINGS_DEFAULTS.sla }, replies: [...SETTINGS_DEFAULTS.replies],
+  tags: [...SETTINGS_DEFAULTS.tags], rules: [...SETTINGS_DEFAULTS.rules], views: [],
+};
 
 const STATUSES: Status[] = [
   "New",
@@ -346,30 +276,6 @@ const STATUSES: Status[] = [
 ];
 const PRIORITIES: Priority[] = ["Low", "Medium", "High", "Critical"];
 const CATEGORIES = ["Bug", "Access / Login", "Performance", "Feature Request", "Other"];
-const MODULES = [
-  "Member",
-  "Member Approval",
-  "SMS Management",
-  "Mobile Banking",
-  "General Ledger",
-  "Transaction",
-  "Approval Center",
-  "Till Management",
-  "Vault Management",
-  "Loan",
-  "Protection Scheme",
-  "Time Deposit",
-  "Shares",
-  "Savings",
-  "Fees and Commission",
-  "Deductions",
-  "Limit Management",
-  "Audit Trail",
-  "User Management",
-  "Settings",
-  "Assets and Depreciation",
-];
-
 const MODULE_COLORS: Record<string, string> = {
   Member: "#3b82f6",
   "Member Approval": "#6366f1",
@@ -396,9 +302,9 @@ const MODULE_COLORS: Record<string, string> = {
 
 const moduleColor = (module: string) => MODULE_COLORS[module] ?? "#3b82f6";
 
-const now = new Date("2026-12-10T10:00:00");
+const currentDate = () => new Date();
 const iso = (days: number, hours = 0) =>
-  new Date(now.getTime() + days * 86400000 + hours * 3600000).toISOString();
+  new Date(Date.now() + days * 86400000 + hours * 3600000).toISOString();
 
 const makeHistory = (
   authorId: string,
@@ -416,315 +322,6 @@ const makeHistory = (
   internal,
 });
 
-const BASE_TICKETS: Ticket[] = [
-  {
-    id: "TKT-0012",
-    title: "Triage mobile banking OTP timeout",
-    description: "Members report SMS OTP codes arriving after the 60-second verification window.",
-    category: "Bug",
-    priority: "Medium",
-    module: "Mobile Banking",
-    reporterId: "u5",
-    assigneeId: "u1",
-    createdAt: iso(-2),
-    dueDate: iso(0, 7),
-    status: "In Progress",
-    favorite: true,
-    attachments: [],
-    history: [
-      makeHistory("u5", "created this ticket", "created", -2),
-      makeHistory("u1", "moved this ticket to In Progress", "status", -1, false, 3),
-    ],
-  },
-  {
-    id: "TKT-0011",
-    title: "Finalize vault reconciliation navigation",
-    description: "Align daily vault cash-count sign-off actions in the Approval Center header.",
-    category: "Feature Request",
-    priority: "High",
-    module: "Vault Management",
-    reporterId: "u2",
-    assigneeId: "u3",
-    createdAt: iso(-3),
-    dueDate: iso(0, 5),
-    status: "In Review",
-    attachments: [],
-    history: [
-      makeHistory("u2", "created this ticket", "created", -3),
-      makeHistory("u3", "moved this ticket to Review", "status", 0, false, -21),
-    ],
-  },
-  {
-    id: "TKT-0010",
-    title: "Fees and commission report fails to export",
-    description:
-      "The monthly fees and commission statement stays on ‘Preparing download’ and never completes.",
-    category: "Bug",
-    priority: "Critical",
-    module: "Fees and Commission",
-    reporterId: "u5",
-    assigneeId: "u2",
-    createdAt: iso(-4),
-    dueDate: iso(-2),
-    status: "In Progress",
-    favorite: true,
-    attachments: ["fees-export-error.png"],
-    history: [
-      makeHistory("u5", "created this ticket", "created", -4),
-      makeHistory("u1", "assigned this ticket to Sarah Chen", "assignment", -3),
-      makeHistory("u2", "moved the ticket to In Progress", "status", -2),
-    ],
-  },
-  {
-    id: "TKT-0009",
-    title: "New starter cannot access portal",
-    description:
-      "A new employee receives an invalid account message after activating their invite.",
-    category: "Access / Login",
-    priority: "Critical",
-    module: "User Management",
-    reporterId: "u5",
-    assigneeId: "u3",
-    createdAt: iso(-1),
-    dueDate: iso(1),
-    status: "Assigned",
-    attachments: [],
-    history: [
-      makeHistory("u5", "created this ticket", "created", -1),
-      makeHistory("u3", "completed initial diagnostics", "status", 0, false, -22),
-    ],
-  },
-  {
-    id: "TKT-0008",
-    title: "Loan approval checklist & disbursement rules",
-    description: "Approval Center reviewers need updated collateral verification checks before release.",
-    category: "Feature Request",
-    priority: "Critical",
-    module: "Loan",
-    reporterId: "u1",
-    assigneeId: "u1",
-    createdAt: iso(-9),
-    dueDate: iso(3),
-    status: "On Hold",
-    holdReason: "Waiting for compliance sign-off on updated loan limit thresholds.",
-    attachments: [],
-    history: [
-      makeHistory("u1", "created this ticket", "created", -9),
-      makeHistory("u1", "assigned this ticket to Marjory / Tanjim", "assignment", -8),
-      makeHistory("u4", "commented on Loan approval checklist", "comment", 0, false, -23),
-    ],
-  },
-  {
-    id: "TKT-0007",
-    title: "Member profile pages load slowly",
-    description:
-      "Profile pages take 8–12 seconds to load when a member has a long savings and shares history.",
-    category: "Performance",
-    priority: "High",
-    module: "Member",
-    reporterId: "u1",
-    assigneeId: "u1",
-    createdAt: iso(-7),
-    dueDate: iso(-1),
-    status: "On Hold",
-    holdReason: "Waiting for database performance logs from infrastructure.",
-    attachments: [],
-    history: [
-      makeHistory("u1", "created this ticket", "created", -7),
-      makeHistory("u3", "placed this ticket on hold pending infrastructure logs", "status", -1),
-    ],
-  },
-  {
-    id: "TKT-0006",
-    title: "Incorrect Time Deposit maturity calculation",
-    description: "Withholding tax deductions were not included in the maturity preview shown to members.",
-    category: "Bug",
-    priority: "High",
-    module: "Time Deposit",
-    reporterId: "u5",
-    assigneeId: "u1",
-    createdAt: iso(-11),
-    dueDate: iso(-6),
-    status: "Resolved",
-    resolution: "Recalculated maturity deductions and corrected the interest cache.",
-    attachments: ["time-deposit-calc.pdf"],
-    history: [
-      makeHistory("u5", "created this ticket", "created", -11),
-      makeHistory("u1", "added a resolution summary and marked the ticket Resolved", "status", -2),
-    ],
-  },
-  {
-    id: "TKT-0005",
-    title: "Verify daily till limit overrides",
-    description: "Allow branch supervisors to approve temporary till limit increases from Approval Center.",
-    category: "Feature Request",
-    priority: "Low",
-    module: "Till Management",
-    reporterId: "u5",
-    assigneeId: "u1",
-    createdAt: iso(-16),
-    dueDate: iso(2),
-    status: "Assigned",
-    attachments: [],
-    history: [
-      makeHistory("u5", "created this ticket", "created", -16),
-      makeHistory("u1", "changed priority to Low", "status", -1),
-    ],
-  },
-  {
-    id: "TKT-0004",
-    title: "General Ledger trial balance mismatch",
-    description:
-      "Inter-branch fee reversals appear in Transaction logs but are delayed in General Ledger posting.",
-    category: "Bug",
-    priority: "High",
-    module: "General Ledger",
-    reporterId: "u1",
-    assigneeId: "u1",
-    createdAt: iso(-6),
-    dueDate: iso(5),
-    status: "In Progress",
-    attachments: ["gl-reconciliation.csv"],
-    history: [
-      makeHistory("u1", "created this ticket", "created", -6),
-      makeHistory("u6", "attached gl-reconciliation.csv", "file", -1),
-    ],
-  },
-  {
-    id: "TKT-0003",
-    title: "Protection scheme premium schedule export",
-    description: "Audit Trail and Protection Scheme teams need monthly premium deduction summaries.",
-    category: "Feature Request",
-    priority: "Medium",
-    module: "Protection Scheme",
-    reporterId: "u5",
-    assigneeId: "u1",
-    createdAt: iso(-3),
-    dueDate: iso(11),
-    status: "New",
-    attachments: [],
-    history: [makeHistory("u5", "created this ticket", "created", -3)],
-  },
-  {
-    id: "TKT-0002",
-    title: "Duplicate SMS alerts on savings deposits",
-    description: "Members sometimes receive the SMS Management deposit confirmation twice.",
-    category: "Bug",
-    priority: "Low",
-    module: "SMS Management",
-    reporterId: "u1",
-    assigneeId: "u2",
-    createdAt: iso(-22),
-    dueDate: iso(-14),
-    status: "Closed",
-    resolution: "Removed the duplicate event listener and confirmed a single SMS delivery.",
-    attachments: [],
-    history: [
-      makeHistory("u1", "created this ticket", "created", -22),
-      makeHistory("u2", "resolved the duplicate event listener", "status", -15),
-      makeHistory("u1", "confirmed the fix and closed the ticket", "status", -14),
-    ],
-  },
-  {
-    id: "TKT-0001",
-    title: "Update Assets and Depreciation schedule rates",
-    description: "Add straight-line 5-year category to the Assets and Depreciation configuration.",
-    category: "Other",
-    priority: "Low",
-    module: "Assets and Depreciation",
-    reporterId: "u5",
-    assigneeId: "u4",
-    createdAt: iso(-30),
-    dueDate: iso(15),
-    status: "In Progress",
-    attachments: [],
-    history: [
-      makeHistory("u5", "created this ticket", "created", -30),
-      makeHistory("u4", "started updating depreciation rate tables", "status", -5),
-    ],
-  },
-];
-
-const task = (text: string, done = false): Subtask => ({ id: crypto.randomUUID(), text, done });
-
-// Tags, checklists, watchers and logged time for the seed tickets. Kept apart
-// from BASE_TICKETS so tickets saved before these fields existed can pick them up.
-const SEED_EXTRAS: Record<string, Partial<Ticket>> = {
-  "TKT-0012": {
-    tags: ["mobile", "customer-impact"],
-    watchers: ["u5"],
-    timeLogged: 90,
-    subtasks: [
-      task("Reproduce the delay on a test handset", true),
-      task("Check SMS gateway latency logs"),
-      task("Extend the verification window to 120 seconds"),
-    ],
-  },
-  "TKT-0011": { tags: ["compliance"], timeLogged: 150 },
-  "TKT-0010": {
-    tags: ["export", "regression"],
-    watchers: ["u1", "u5"],
-    timeLogged: 240,
-    subtasks: [
-      task("Capture the failing export request", true),
-      task("Raise the report generator timeout", true),
-      task("Re-run the monthly statement export"),
-    ],
-  },
-  "TKT-0009": { tags: ["access"], watchers: ["u5"] },
-  "TKT-0008": { tags: ["compliance"], timeLogged: 60 },
-  "TKT-0007": { tags: ["performance", "customer-impact"], timeLogged: 120 },
-  "TKT-0006": { tags: ["regression"], timeLogged: 300 },
-  "TKT-0004": { tags: ["regression"], timeLogged: 45 },
-  "TKT-0003": { tags: ["export"] },
-};
-
-const SEED_TICKETS: Ticket[] = BASE_TICKETS.map((ticket) => ({
-  ...ticket,
-  ...SEED_EXTRAS[ticket.id],
-}));
-
-const DEFAULT_SETTINGS: WorkspaceSettings = {
-  sla: { Critical: 1, High: 2, Medium: 5, Low: 10 },
-  replies: [
-    {
-      id: "r1",
-      title: "Request more details",
-      body: "Thanks for raising this. Could you share the exact steps, the account affected, and a screenshot of what you see?",
-    },
-    {
-      id: "r2",
-      title: "Fix deployed",
-      body: "A fix has been deployed. Please try again and let us know if the issue persists.",
-    },
-    {
-      id: "r3",
-      title: "Waiting on another team",
-      body: "We are waiting on input from another team and will update this ticket as soon as we hear back.",
-    },
-  ],
-  tags: ["access", "compliance", "customer-impact", "export", "mobile", "performance", "regression"],
-  rules: [
-    {
-      id: "a1",
-      field: "priority",
-      value: "Critical",
-      action: "tag",
-      target: "customer-impact",
-      enabled: true,
-    },
-    {
-      id: "a2",
-      field: "category",
-      value: "Access / Login",
-      action: "priority",
-      target: "High",
-      enabled: true,
-    },
-  ],
-  views: [],
-};
-
 const LINK_KINDS: LinkKind[] = ["Related to", "Blocks", "Duplicate of"];
 const LINK_INVERSE: Record<LinkKind, string> = {
   "Related to": "Related to",
@@ -741,20 +338,12 @@ const RULE_ACTIONS: Record<Rule["action"], string> = {
   priority: "Set priority to",
   tag: "Add tag",
 };
-const ruleTargetLabel = (rule: Pick<Rule, "action" | "target">) =>
+const ruleTargetLabel = (rule: Pick<Rule, "action" | "target">, people: User[]) =>
   rule.action === "assign"
-    ? (USERS.find((user) => user.id === rule.target)?.name ?? "a removed member")
+    ? (people.find((user) => user.id === rule.target)?.name ?? "a removed member")
     : rule.target;
 
 // Runs the enabled automation rules against a newly created ticket.
-const RESPONSE_HOURS: Record<Priority, number> = { Critical: 1, High: 4, Medium: 8, Low: 24 };
-const STARTER_STEPS: Record<string, string[]> = {
-  Bug: ["Reproduce the problem", "Find the cause", "Fix and verify with the reporter"],
-  "Access / Login": ["Confirm the member's identity", "Check role and approval status", "Restore access and confirm"],
-  Performance: ["Measure the slow step", "Find the bottleneck", "Confirm the improvement"],
-  "Feature Request": ["Clarify the need with the reporter", "Estimate the work", "Decide and reply"],
-  Other: ["Clarify what is needed", "Agree next steps with the reporter"],
-};
 function readEnvironment() {
   const agent = navigator.userAgent;
   const version = (pattern: RegExp) => agent.match(pattern)?.[1] ?? "";
@@ -786,218 +375,7 @@ function readEnvironment() {
     locale: navigator.language || "Unknown",
   };
 }
-// Reads category, priority, module and tags out of free text. Used when a
-// ticket is raised from somewhere that has no form, such as a chat message.
-function inferFromText(text: string, knownTags: string[]) {
-  const lower = text.toLowerCase();
-  const category = /log ?in|password|access|locked out|permission|cannot reach|can't reach/.test(lower)
-    ? "Access / Login"
-    : /slow|timeout|latency|late|performance|lag/.test(lower)
-      ? "Performance"
-      : /error|fail|bug|broken|crash|wrong|incorrect|mismatch|stuck/.test(lower)
-        ? "Bug"
-        : /feature|would like|could we|please add|request/.test(lower)
-          ? "Feature Request"
-          : undefined;
-  const priority: Priority | undefined = /outage|is down|critical|urgent|all members|all users|production/.test(lower)
-    ? "Critical"
-    : /blocked|cannot|can't|fails|failing|asap|stuck/.test(lower)
-      ? "High"
-      : undefined;
-  const hints: [RegExp, string][] = [
-    [/\bsms\b/, "SMS Management"],
-    [/\botp\b|mobile/, "Mobile Banking"],
-    [/ledger/, "General Ledger"],
-    [/\bloan/, "Loan"],
-    [/\btill\b/, "Till Management"],
-    [/vault/, "Vault Management"],
-    [/fee|commission/, "Fees and Commission"],
-  ];
-  const module =
-    [...MODULES]
-      .sort((a, b) => b.length - a.length)
-      .find((name) => new RegExp(`\\b${name.toLowerCase().replace(/[^a-z ]/g, ".")}\\b`).test(lower)) ??
-    hints.find(([pattern]) => pattern.test(lower))?.[1];
-  return { category, priority, module, tags: knownTags.filter((tag) => lower.includes(tag.toLowerCase())) };
-}
-// Completes a new ticket: who to contact, what they were using, when a reply
-// is due, who owns it, and a first checklist. `given` lists what the person
-// chose themselves, so those values are left alone.
-function enrichTicket(
-  ticket: Ticket,
-  context: {
-    source: TicketSource;
-    origin: string;
-    reporter: User;
-    settings: WorkspaceSettings;
-    tickets: Ticket[];
-    members: User[];
-    given: ("category" | "priority" | "module" | "dueDate")[];
-  },
-): Ticket {
-  const { settings, given } = context;
-  const filled: string[] = ["Contact", "Environment", "Response target"];
-  const guess = inferFromText(`${ticket.title} ${ticket.description}`, settings.tags);
-  let next = { ...ticket };
-  if (!given.includes("category") && guess.category) {
-    next.category = guess.category;
-    filled.push("Category");
-  }
-  if (!given.includes("priority") && guess.priority) {
-    next.priority = guess.priority;
-    filled.push("Priority");
-  }
-  if (!given.includes("module") && guess.module) {
-    next.module = guess.module;
-    filled.push("Module");
-  }
-  if (!given.includes("dueDate")) {
-    next.dueDate = new Date(new Date(next.createdAt).getTime() + settings.sla[next.priority] * 86400000).toISOString();
-    filled.push("Due date");
-  }
-  const tags = [...new Set([...(next.tags ?? []), ...guess.tags])];
-  if (tags.length > (next.tags ?? []).length) filled.push("Tags");
-  next.tags = tags;
-  next = applyRules(next, settings.rules);
-  if (!next.assigneeId) {
-    const open = (id: string) =>
-      context.tickets.filter((item) => item.assigneeId === id && !["Resolved", "Closed"].includes(item.status)).length;
-    const owner = context.members
-      .filter((user) => user.status === "Active" && user.role === "Agent" && user.id !== context.reporter.id)
-      .sort((a, b) => open(a.id) - open(b.id))[0];
-    if (owner) {
-      next.assigneeId = owner.id;
-      next.status = "Assigned";
-      next.history = [
-        ...next.history,
-        makeHistory(context.reporter.id, `raised this ticket and it was assigned to ${owner.name} automatically (fewest open tickets)`, "assignment", 0),
-      ];
-      filled.push("Assignee");
-    }
-  }
-  if (!next.subtasks?.length) {
-    next.subtasks = (STARTER_STEPS[next.category] ?? STARTER_STEPS.Other).map((text) => ({
-      id: crypto.randomUUID(),
-      text,
-      done: false,
-    }));
-    filled.push("Checklist");
-  }
-  if (!(next.watchers ?? []).includes(context.reporter.id)) {
-    next.watchers = [...(next.watchers ?? []), context.reporter.id];
-    filled.push("Watchers");
-  }
-  next.meta = {
-    source: context.source,
-    origin: context.origin,
-    contactEmail: context.reporter.email,
-    team: context.reporter.team,
-    ...readEnvironment(),
-    firstResponseDue: new Date(
-      new Date(next.createdAt).getTime() + RESPONSE_HOURS[next.priority] * 3600000,
-    ).toISOString(),
-    autoFilled: filled,
-  };
-  return next;
-}
-function applyRules(ticket: Ticket, rules: Rule[]): Ticket {
-  let next = ticket;
-  for (const rule of rules) {
-    if (!rule.enabled || next[rule.field] !== rule.value) continue;
-    if (rule.action === "assign") {
-      if (next.assigneeId || !USERS.some((user) => user.id === rule.target)) continue;
-      next = {
-        ...next,
-        assigneeId: rule.target,
-        status: next.status === "New" ? "Assigned" : next.status,
-      };
-    } else if (rule.action === "priority") {
-      if (next.priority === rule.target) continue;
-      next = { ...next, priority: rule.target as Priority };
-    } else {
-      if ((next.tags ?? []).includes(rule.target)) continue;
-      next = { ...next, tags: [...(next.tags ?? []), rule.target] };
-    }
-    next = {
-      ...next,
-      history: [
-        ...next.history,
-        makeHistory(
-          next.reporterId,
-          `triggered an automation: ${RULE_ACTIONS[rule.action].toLowerCase()} ${ruleTargetLabel(rule)}`,
-          rule.action === "assign" ? "assignment" : "status",
-          0,
-        ),
-      ],
-    };
-  }
-  return next;
-}
-
 const ARTICLE_CATEGORIES = ["Getting started", "Access & accounts", "Troubleshooting", "Policies"];
-const SEED_ARTICLES: Article[] = [
-  {
-    id: "kb1",
-    title: "How to write a ticket that gets resolved quickly",
-    category: "Getting started",
-    body: "Start with a title that names the screen and the problem, for example “Loan approval: disbursement date not saved”.\n\nIn the description, say what you did, what you expected and what happened instead. Add the account or member number affected and attach a screenshot.\n\nPick the priority honestly. Critical is for issues that stop members from transacting; most requests are Medium.",
-    updatedAt: "2026-11-18T09:00:00.000Z",
-    authorId: "u1",
-    helpful: 14,
-    unhelpful: 1,
-  },
-  {
-    id: "kb2",
-    title: "Resetting a locked portal account",
-    category: "Access & accounts",
-    body: "Accounts lock after five failed sign-in attempts. An admin can unlock the account from User Management by opening the profile and choosing Unlock.\n\nIf the user has also forgotten their password, send a reset link from the same screen. The link expires after 30 minutes.\n\nIf the account locks again straight away, check whether a saved password on another device is still retrying.",
-    updatedAt: "2026-12-02T14:30:00.000Z",
-    authorId: "u2",
-    helpful: 22,
-    unhelpful: 2,
-  },
-  {
-    id: "kb3",
-    title: "Report exports fail or time out",
-    category: "Troubleshooting",
-    body: "Large exports can time out when the date range covers more than twelve months. Narrow the range and export in two parts.\n\nIf the export fails immediately, confirm the user has the Reports permission for that module.\n\nStill failing? Raise a ticket tagged “export” and include the report name, the date range and the time of the attempt.",
-    updatedAt: "2026-12-06T11:15:00.000Z",
-    authorId: "u2",
-    helpful: 9,
-    unhelpful: 0,
-  },
-  {
-    id: "kb4",
-    title: "Mobile banking OTP not arriving",
-    category: "Troubleshooting",
-    body: "First confirm the mobile number on the member profile is correct and includes the country code.\n\nOTP messages are valid for three minutes. If messages arrive late, ask the member to request a new code rather than reuse the old one.\n\nWhen several members report the same delay, raise one Critical ticket and link the others to it as duplicates.",
-    updatedAt: "2026-12-08T08:45:00.000Z",
-    authorId: "u1",
-    helpful: 17,
-    unhelpful: 3,
-  },
-  {
-    id: "kb5",
-    title: "Priorities and resolution targets",
-    category: "Policies",
-    body: "Every ticket gets a due date from its priority when it is created. Admins set the targets under Settings, SLA targets.\n\nPutting a ticket On Hold pauses the target. Always give a reason so the reporter knows what the team is waiting for.\n\nA ticket counts as late once the due date passes and it is not Resolved or Closed.",
-    updatedAt: "2026-11-25T16:00:00.000Z",
-    authorId: "u1",
-    helpful: 11,
-    unhelpful: 1,
-  },
-  {
-    id: "kb6",
-    title: "Who can see internal notes",
-    category: "Policies",
-    body: "Internal notes are visible to admins and agents only. Reporters never see them, in the ticket or in notifications.\n\nUse internal notes for diagnostics, vendor conversations and anything that names another member’s data.\n\nRegular comments are visible to everyone on the ticket, including watchers.",
-    updatedAt: "2026-11-30T10:20:00.000Z",
-    authorId: "u2",
-    helpful: 6,
-    unhelpful: 0,
-  },
-];
-
 const TAG_COLORS = ["#8b3ff0", "#1677e6", "#0e9bb5", "#12a150", "#d48806", "#f0700a", "#e5342b"];
 const tagColor = (tag: string) =>
   TAG_COLORS[[...tag].reduce((sum, char) => sum + char.charCodeAt(0), 0) % TAG_COLORS.length];
@@ -1101,6 +479,11 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
   },
 ];
 
+const STAFF_PAGES = new Set(["servers", "healthchecks", "banking", "releases", "incidents", "policies", "oncall"]);
+const canOpenPage = (page: string, role: Role) =>
+  (page !== "users" && page !== "settings" || role === "Admin") &&
+  (!STAFF_PAGES.has(page) || role !== "Reporter");
+
 const ALL_NAV: NavItem[] = [...NAV_TOP, ...NAV_GROUPS.flatMap((group) => group.items)];
 
 // What the top-bar search does on each page: filter the page's own list, or
@@ -1131,37 +514,6 @@ const PAGE_SEARCH: Record<string, { placeholder: string; jump?: boolean }> = {
   releases: { placeholder: "Search deployments and versions" },
 };
 
-function useLocalTickets() {
-  const [tickets, setTickets] = useState<Ticket[]>(() => {
-    const stored = localStorage.getItem("issudesk-support-tickets");
-    if (!stored) return SEED_TICKETS;
-    try {
-      const parsed = JSON.parse(stored) as Ticket[];
-      const seedById = new Map(SEED_TICKETS.map((item) => [item.id, item]));
-      return parsed.map((ticket) => {
-        const hasLegacyText = /payroll|leave|absence/i.test(
-          `${ticket.title} ${ticket.description} ${ticket.module}`,
-        );
-        if (hasLegacyText && seedById.has(ticket.id)) {
-          return { ...seedById.get(ticket.id)!, status: ticket.status, favorite: ticket.favorite };
-        }
-        if (/payroll|leave/i.test(ticket.module)) {
-          return { ...ticket, module: "Fees and Commission" };
-        }
-        return ticket.tags ? ticket : { ...ticket, ...SEED_EXTRAS[ticket.id] };
-      });
-    } catch {
-      return SEED_TICKETS;
-    }
-  });
-  useEffect(
-    () => localStorage.setItem("issudesk-support-tickets", JSON.stringify(tickets)),
-    [tickets],
-  );
-  return [tickets, setTickets] as const;
-}
-
-const userById = (id?: string) => USERS.find((user) => user.id === id);
 const dateLabel = (value: string) =>
   new Intl.DateTimeFormat("en", { month: "short", day: "numeric" }).format(new Date(value));
 const fullDate = (value: string) =>
@@ -1172,7 +524,7 @@ const fullDate = (value: string) =>
     minute: "2-digit",
   }).format(new Date(value));
 const isOverdue = (ticket: Ticket) =>
-  new Date(ticket.dueDate) < now && !["Resolved", "Closed"].includes(ticket.status);
+  new Date(ticket.dueDate) < currentDate() && !["Resolved", "Closed"].includes(ticket.status);
 
 const AVATAR_GRADIENTS = [
   "radial-gradient(circle at 30% 25%, #ffe1b3 0%, #ff9a8b 42%, #f06ac0 100%)",
@@ -1228,7 +580,7 @@ const shortSpan = (ms: number) => {
 const targetInfo = (ticket: Ticket): { label: string; tone: "late" | "soon" | "muted" } => {
   if (["Resolved", "Closed"].includes(ticket.status)) return { label: "Done", tone: "muted" };
   if (ticket.status === "On Hold") return { label: "Paused", tone: "muted" };
-  const diff = new Date(ticket.dueDate).getTime() - now.getTime();
+  const diff = new Date(ticket.dueDate).getTime() - Date.now();
   if (diff < 0) return { label: `Late ${shortSpan(-diff)}`, tone: "late" };
   return { label: `Due in ${shortSpan(diff)}`, tone: diff < 48 * 3600000 ? "soon" : "muted" };
 };
@@ -1319,6 +671,8 @@ function Sidebar({
         <nav className="sidebar-nav">
           <div className="nav-section">{NAV_TOP.map(renderItem)}</div>
           {NAV_GROUPS.map((group) => {
+            const items = group.items.filter(item => canOpenPage(item.id, currentUser.role));
+            if (!items.length) return null;
             const closed = closedGroups[group.label];
             return (
               <div key={group.label}>
@@ -1330,7 +684,7 @@ function Sidebar({
                 >
                   {group.label} <ChevronDown size={12} />
                 </button>
-                {!closed && <div className="nav-section">{group.items.map(renderItem)}</div>}
+                {!closed && <div className="nav-section">{items.map(renderItem)}</div>}
               </div>
             );
           })}
@@ -1583,7 +937,7 @@ function Header({
                         <div>
                           <strong>{item.title}</strong>
                           <p>{item.body}</p>
-                          <time>{item.time}</time>
+                          <time>{relativeTimeLabel(item.time)}</time>
                         </div>
                         {item.unread && <i className="notif-dot" />}
                       </button>
@@ -1725,11 +1079,11 @@ const isSameDay = (a: Date, b: Date) =>
 
 const shortDueLabel = (value: string) => {
   const due = new Date(value);
-  const tomorrow = new Date(now);
-  tomorrow.setDate(now.getDate() + 1);
-  if (isSameDay(due, now)) return "Today";
+  const tomorrow = currentDate();
+  tomorrow.setDate(currentDate().getDate() + 1);
+  if (isSameDay(due, currentDate())) return "Today";
   if (isSameDay(due, tomorrow)) return "Tomorrow";
-  const diffDays = Math.ceil((due.getTime() - now.getTime()) / 86400000);
+  const diffDays = Math.ceil((due.getTime() - Date.now()) / 86400000);
   if (diffDays > 0 && diffDays <= 6) {
     return new Intl.DateTimeFormat("en", { weekday: "short" }).format(due);
   }
@@ -1742,7 +1096,7 @@ const fullDateYear = (value: string) =>
   );
 
 const relativeTimeLabel = (value: string) => {
-  const diffMs = Math.max(0, now.getTime() - new Date(value).getTime());
+  const diffMs = Math.max(0, Date.now() - new Date(value).getTime());
   const hours = Math.floor(diffMs / 3600000);
   if (hours < 1) return "Just now";
   if (hours < 24) return `${hours}h ago`;
@@ -1779,6 +1133,7 @@ function Dashboard({
   onInvite: () => void;
   onToggleComplete: (ticket: Ticket) => void;
 }) {
+  const userById = useUserLookup();
   const [taskTab, setTaskTab] = useState<"Upcoming" | "Overdue" | "Completed">("Upcoming");
 
   const active = tickets.filter((ticket) => !["Resolved", "Closed"].includes(ticket.status));
@@ -1804,21 +1159,21 @@ function Dashboard({
         ? overdueTasks
         : completedTasks;
 
-  const tomorrow = new Date(now);
-  tomorrow.setDate(now.getDate() + 1);
-  const weekEnd = new Date(now);
-  weekEnd.setDate(now.getDate() + 7);
+  const tomorrow = currentDate();
+  tomorrow.setDate(currentDate().getDate() + 1);
+  const weekEnd = currentDate();
+  weekEnd.setDate(currentDate().getDate() + 7);
 
   const openDeadlines = active
     .slice()
     .sort((a, b) => +new Date(a.dueDate) - +new Date(b.dueDate));
-  const dueToday = openDeadlines.filter((ticket) => isSameDay(new Date(ticket.dueDate), now));
+  const dueToday = openDeadlines.filter((ticket) => isSameDay(new Date(ticket.dueDate), currentDate()));
   const dueTomorrow = openDeadlines.filter((ticket) =>
     isSameDay(new Date(ticket.dueDate), tomorrow),
   );
   const dueThisWeek = openDeadlines.filter((ticket) => {
     const due = new Date(ticket.dueDate);
-    return !isSameDay(due, now) && !isSameDay(due, tomorrow) && due > tomorrow && due <= weekEnd;
+    return !isSameDay(due, currentDate()) && !isSameDay(due, tomorrow) && due > tomorrow && due <= weekEnd;
   });
   const laterCount = openDeadlines.filter((ticket) => new Date(ticket.dueDate) > weekEnd).length;
 
@@ -1834,12 +1189,12 @@ function Dashboard({
       <div className="tabbar">
         <div className="tabbar-lead">
           <b>Good morning, {currentUser.name.split(" ")[0]}</b>
-          <span>Thursday, December 10</span>
+          <span>{new Intl.DateTimeFormat("en", { weekday: "long", month: "long", day: "numeric" }).format(currentDate())}</span>
         </div>
         <div className="tabbar-actions">
-          <button className="button" onClick={onInvite}>
+          {currentUser.role === "Admin" && <button className="button" onClick={onInvite}>
             <UserPlus size={15} /> Invite member
-          </button>
+          </button>}
           <button className="button" onClick={onNewTicket}>
             <FolderPlus size={15} /> New ticket
           </button>
@@ -1914,6 +1269,7 @@ function Dashboard({
                       type="button"
                       className={`task-check ${done ? "checked" : ""}`}
                       aria-label={done ? "Reopen ticket" : "Complete ticket"}
+                      disabled={currentUser.role === "Reporter"}
                       onClick={(event) => {
                         event.stopPropagation();
                         onToggleComplete(ticket);
@@ -2140,7 +1496,7 @@ function OverviewPage({
   const [range, setRange] = useState("30");
   const scoped = tickets.filter((ticket) => {
     if (range === "all") return true;
-    const ageDays = Math.abs((now.getTime() - new Date(ticket.createdAt).getTime()) / 86400000);
+    const ageDays = Math.abs((Date.now() - new Date(ticket.createdAt).getTime()) / 86400000);
     return ageDays <= Number(range);
   });
   const active = scoped.filter((ticket) => !["Resolved", "Closed"].includes(ticket.status));
@@ -2259,7 +1615,7 @@ function OverviewPage({
                   <Avatar user={user} />
                   <div>
                     <b>{user.name}</b>
-                    <span>{user.id === "u1" ? "Owner" : user.role === "Agent" ? "User" : user.role}</span>
+                    <span>{user.owner ? "Owner" : user.role === "Agent" ? "User" : user.role}</span>
                   </div>
                   <div className="load">
                     <span>
@@ -2339,6 +1695,7 @@ function TicketTable({
   sort?: SortState;
   onSort?: (key: SortKey) => void;
 }) {
+  const userById = useUserLookup();
   const selectable = Boolean(picked && onTogglePick && onToggleAll);
   const head = (key: SortKey, Icon: IconType, label: string) => (
     <th
@@ -2483,6 +1840,8 @@ function TicketsPage({
   onSaveView: (view: SavedView) => void;
   onDeleteView: (id: string) => void;
 }) {
+  const userById = useUserLookup();
+  const people = usePeople();
   const [view, setView] = useState<"list" | "board">("list");
   const [status, setStatus] = useState<"All" | Status>("All");
   const [priority, setPriority] = useState("All");
@@ -2590,10 +1949,10 @@ function TicketsPage({
   };
   const open = scoped.filter((ticket) => !["Resolved", "Closed"].includes(ticket.status));
   const late = scoped.filter(isOverdue);
-  const weekEnd = now.getTime() + 7 * 86400000;
+  const weekEnd = Date.now() + 7 * 86400000;
   const dueSoon = open.filter((ticket) => {
     const due = new Date(ticket.dueDate).getTime();
-    return due >= now.getTime() && due <= weekEnd;
+    return due >= Date.now() && due <= weekEnd;
   });
   const onTarget = scoped.length
     ? Math.round(((scoped.length - late.length) / scoped.length) * 100)
@@ -2664,6 +2023,7 @@ function TicketsPage({
                 <Select
                   value=""
                   aria-label="Assign selected tickets"
+                  disabled={currentUser.role === "Reporter"}
                   onChange={(event) => {
                     const id = event.target.value;
                     if (!id) return;
@@ -2686,7 +2046,7 @@ function TicketsPage({
                 >
                   <option value="">Assign to</option>
                   <option value="none">Unassigned</option>
-                  {USERS.filter((user) => user.role !== "Reporter").map((user) => (
+                  {people.filter((user) => user.role !== "Reporter" && user.status === "Active").map((user) => (
                     <option value={user.id} key={user.id}>
                       {user.name}
                     </option>
@@ -2698,6 +2058,7 @@ function TicketsPage({
                 <Select
                   value=""
                   aria-label="Set priority of selected tickets"
+                  disabled={currentUser.role === "Reporter"}
                   onChange={(event) => {
                     const next = event.target.value as Priority | "";
                     if (!next) return;
@@ -2722,6 +2083,7 @@ function TicketsPage({
                 <Select
                   value=""
                   aria-label="Set status of selected tickets"
+                  disabled={currentUser.role === "Reporter"}
                   onChange={(event) => {
                     const next = event.target.value as Status | "";
                     if (!next) return;
@@ -2849,7 +2211,7 @@ function TicketsPage({
               >
                 <option value="All">Any assignee</option>
                 <option value="none">Unassigned</option>
-                {USERS.filter((user) => user.role !== "Reporter").map((user) => (
+                {people.filter((user) => user.role !== "Reporter" && user.status === "Active").map((user) => (
                   <option value={user.id} key={user.id}>
                     {user.name}
                   </option>
@@ -2970,7 +2332,7 @@ function TicketsPage({
                   .map((ticket) => (
                     <article
                       className={`ticket-card ${ticket.priority === "Critical" ? "critical-card" : ""}`}
-                      draggable
+                      draggable={currentUser.role !== "Reporter"}
                       onDragStart={(event) => event.dataTransfer.setData("ticket", ticket.id)}
                       key={ticket.id}
                       onClick={() => onSelect(ticket)}
@@ -2995,75 +2357,6 @@ function TicketsPage({
     </div>
   );
 }
-
-const NOTIFICATIONS: NotificationItem[] = [
-  {
-    id: "n1",
-    userId: "u2",
-    ticketId: "TKT-0008",
-    kind: "status",
-    title: "Sarah Chen moved TKT-0008 to On Hold",
-    body: "Waiting for compliance sign-off on updated loan limit thresholds.",
-    time: "2h ago",
-    unread: true,
-    replies: [],
-  },
-  {
-    id: "n2",
-    userId: "u4",
-    ticketId: "TKT-0008",
-    kind: "comment",
-    title: "Emma Wilson commented on TKT-0008",
-    body: "I’ve added the collateral verification thresholds to the checklist.",
-    time: "2h ago",
-    unread: true,
-    replies: [],
-  },
-  {
-    id: "n3",
-    userId: "u3",
-    ticketId: "TKT-0007",
-    kind: "mention",
-    title: "John Carter mentioned you in TKT-0007",
-    body: "Could you help us get the latest database performance logs?",
-    time: "4h ago",
-    unread: true,
-    replies: [],
-  },
-  {
-    id: "n4",
-    userId: "u1",
-    ticketId: "TKT-0009",
-    kind: "assignment",
-    title: "TKT-0009 is still unassigned",
-    body: "New starter cannot access portal · Critical priority",
-    time: "5h ago",
-    unread: true,
-    replies: [],
-  },
-  {
-    id: "n5",
-    userId: "u2",
-    ticketId: "TKT-0006",
-    kind: "status",
-    title: "TKT-0006 was marked Resolved",
-    body: "Please confirm the corrected Time Deposit maturity calculation.",
-    time: "Yesterday",
-    unread: false,
-    replies: [],
-  },
-  {
-    id: "n6",
-    userId: "u5",
-    ticketId: "TKT-0003",
-    kind: "status",
-    title: "Priya Patel created TKT-0003",
-    body: "Protection scheme premium schedule export",
-    time: "Yesterday",
-    unread: false,
-    replies: [],
-  },
-];
 
 const NOTIFICATION_ICONS: Record<NotificationItem["kind"], IconType> = {
   mention: AtSign,
@@ -3095,6 +2388,7 @@ function NotificationsPage({
   onReply: (notificationId: string, text: string) => void;
   query: string;
 }) {
+  const userById = useUserLookup();
   const [tab, setTab] = useState<NotificationTab>("All");
   const [reply, setReply] = useState("");
   const inTab = (item: NotificationItem, which: NotificationTab) => {
@@ -3109,8 +2403,8 @@ function NotificationsPage({
       inTab(item, tab) && `${item.title} ${item.body}`.toLowerCase().includes(query.toLowerCase()),
   );
   const groups = [
-    { label: "Today", items: shown.filter((item) => item.time !== "Yesterday") },
-    { label: "Yesterday", items: shown.filter((item) => item.time === "Yesterday") },
+    { label: "Today", items: shown.filter(item => isSameDay(new Date(item.time), currentDate())) },
+    { label: "Earlier", items: shown.filter(item => !isSameDay(new Date(item.time), currentDate())) },
   ];
   const selectedItem = items.find((item) => item.id === selectedId) ?? null;
 
@@ -3188,7 +2482,7 @@ function NotificationsPage({
                           <strong>{item.title}</strong>
                           <p>{item.body}</p>
                           <time>
-                            {item.time}
+                            {relativeTimeLabel(item.time)}
                             {item.replies.length > 0 &&
                               ` · ${item.replies.length} ${item.replies.length === 1 ? "reply" : "replies"}`}
                           </time>
@@ -3222,7 +2516,7 @@ function NotificationsPage({
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <h2>{selectedItem.title}</h2>
                     <p>
-                      {userById(selectedItem.userId)?.name} · {selectedItem.time}
+                      {userById(selectedItem.userId)?.name} · {relativeTimeLabel(selectedItem.time)}
                     </p>
                   </div>
                   {selectedItem.ticketId && (
@@ -3265,6 +2559,7 @@ function NotificationsPage({
 type ActivityTab = "All" | "Status changes" | "Comments" | "Assignments";
 
 function ActivityPage({ tickets, query }: { tickets: Ticket[]; query: string }) {
+  const userById = useUserLookup();
   const [filter, setFilter] = useState<ActivityTab>("All");
   const activity = tickets
     .flatMap((ticket) => ticket.history.map((item) => ({ ...item, ticket })))
@@ -3323,17 +2618,20 @@ function ActivityPage({ tickets, query }: { tickets: Ticket[]; query: string }) 
 }
 
 function TimelinePage({
+  currentUser,
   tickets,
   setTickets,
   query,
 }: {
+  currentUser: User;
   tickets: Ticket[];
   setTickets: React.Dispatch<React.SetStateAction<Ticket[]>>;
   query: string;
 }) {
+  const userById = useUserLookup();
   const [priority, setPriority] = useState("All");
   const [scale, setScale] = useState<"Weeks" | "Months">("Weeks");
-  const startDate = new Date("2026-11-28T12:00:00");
+  const startDate = new Date(new Date().getFullYear(), new Date().getMonth(), new Date().getDate() - 5, 12);
   const dayCount = scale === "Weeks" ? 21 : 35;
   const dayWidth = scale === "Weeks" ? 54 : 38;
   const dates = Array.from({ length: dayCount }, (_, index) => {
@@ -3348,6 +2646,7 @@ function TimelinePage({
     .slice(0, 10);
   const moveTicket = (ticketId: string, event: React.DragEvent<HTMLDivElement>) => {
     event.preventDefault();
+    if (currentUser.role === "Reporter") return;
     const bounds = event.currentTarget.getBoundingClientRect();
     const dayIndex = Math.max(
       0,
@@ -3364,7 +2663,7 @@ function TimelinePage({
               history: [
                 ...ticket.history,
                 makeHistory(
-                  "u1",
+                  currentUser.id,
                   `rescheduled this ticket to ${dateLabel(newDueDate.toISOString())}`,
                   "status",
                   0,
@@ -3434,7 +2733,7 @@ function TimelinePage({
               >
                 {dates.map((date) => (
                   <span
-                    className={date.getDate() === 10 && date.getMonth() === 11 ? "today" : ""}
+                    className={isSameDay(date, currentDate()) ? "today" : ""}
                     key={date.toISOString()}
                   >
                     {date.getDate()}
@@ -3478,10 +2777,10 @@ function TimelinePage({
                   onDragOver={(event) => event.preventDefault()}
                   onDrop={(event) => moveTicket(event.dataTransfer.getData("ticket"), event)}
                 >
-                  <i className="today-line" style={{ left: 12 * dayWidth }} />
+                  <i className="today-line" style={{ left: 5 * dayWidth }} />
                   <div
                     className={`timeline-bar bar-${ticket.priority.toLowerCase()}`}
-                    draggable
+                    draggable={currentUser.role !== "Reporter"}
                     onDragStart={(event) => {
                       event.dataTransfer.setData("ticket", ticket.id);
                       event.dataTransfer.effectAllowed = "move";
@@ -3518,17 +2817,20 @@ function CalendarPage({
   onSelect: (ticket: Ticket) => void;
   query: string;
 }) {
-  const [month, setMonth] = useState(new Date("2026-12-01T00:00:00"));
+  const userById = useUserLookup();
+  const [month, setMonth] = useState(currentDate);
   const [mode, setMode] = useState<"Month" | "Week">("Month");
   const [priority, setPriority] = useState("All");
-  const [assignee, setAssignee] = useState("All");
-  const firstOffset = (month.getDay() + 6) % 7;
-  const daysInMonth = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate();
+  const firstOffset = (new Date(month.getFullYear(), month.getMonth(), 1).getDay() + 6) % 7;
   const monthDays = Array.from({ length: 42 }, (_, index) => {
     const date = new Date(month.getFullYear(), month.getMonth(), index - firstOffset + 1);
     return { date, inMonth: date.getMonth() === month.getMonth() };
   });
-  const weekStart = new Date(month.getFullYear(), month.getMonth(), 7);
+  const weekStart = new Date(month.getFullYear(), month.getMonth(), month.getDate() - (month.getDay() + 6) % 7);
+  const navigateCalendar = (direction: number) => {
+    if (mode === "Week") setMonth(new Date(month.getFullYear(), month.getMonth(), month.getDate() + direction * 7));
+    else setMonth(new Date(month.getFullYear(), month.getMonth() + direction, 1));
+  };
   const days =
     mode === "Month"
       ? monthDays
@@ -3543,12 +2845,11 @@ function CalendarPage({
   const calendarTickets = tickets.filter(
     (ticket) =>
       (priority === "All" || ticket.priority === priority) &&
-      (assignee === "All" || (assignee === "Unassigned" ? !ticket.assigneeId : ticket.assigneeId === assignee)) &&
       `${ticket.id} ${ticket.title}`.toLowerCase().includes(query.toLowerCase()),
   );
   const dueToday = calendarTickets.filter((ticket) => {
     const due = new Date(ticket.dueDate);
-    return due.getFullYear() === 2026 && due.getMonth() === 11 && due.getDate() === 10;
+    return isSameDay(due, currentDate());
   }).length;
   const overdue = calendarTickets.filter(isOverdue).length;
   const unassigned = calendarTickets.filter((ticket) => !ticket.assigneeId).length;
@@ -3589,7 +2890,7 @@ function CalendarPage({
       </div>
       <StatStrip
         items={[
-          { label: "Due today", value: dueToday, hint: "Thursday, December 10" },
+          { label: "Due today", value: dueToday, hint: new Intl.DateTimeFormat("en", { weekday: "long", month: "long", day: "numeric" }).format(currentDate()) },
           {
             label: "Overdue",
             value: overdue,
@@ -3602,20 +2903,20 @@ function CalendarPage({
       />
       <div className="calendar-nav">
         <div className="calendar-controls">
-          <button className="button" onClick={() => setMonth(new Date("2026-12-01T00:00:00"))}>
+          <button className="button" onClick={() => setMonth(currentDate())}>
             Today
           </button>
           <button
             className="icon-button bordered"
             aria-label="Previous month"
-            onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() - 1, 1))}
+            onClick={() => navigateCalendar(-1)}
           >
             <ChevronRight size={15} style={{ transform: "rotate(180deg)" }} />
           </button>
           <button
             className="icon-button bordered"
             aria-label="Next month"
-            onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() + 1, 1))}
+            onClick={() => navigateCalendar(1)}
           >
             <ChevronRight size={15} />
           </button>
@@ -3638,7 +2939,7 @@ function CalendarPage({
         ))}
         {days.map(({ date, inMonth }) => (
           <div
-            className={`day-cell ${date.getDate() === 10 && date.getMonth() === 11 ? "today" : ""} ${!inMonth ? "outside" : ""}`}
+            className={`day-cell ${isSameDay(date, currentDate()) ? "today" : ""} ${!inMonth ? "outside" : ""}`}
             key={date.toISOString()}
           >
             <span>{date.getDate()}</span>
@@ -3670,13 +2971,14 @@ function InviteMemberModal({
   onInvite,
 }: {
   onClose: () => void;
-  onInvite: (name: string, email: string) => void;
+  onInvite: (name: string, email: string) => Promise<unknown>;
 }) {
   const [inviteName, setInviteName] = useState("");
   const [inviteEmail, setInviteEmail] = useState("");
-  const submit = (event: FormEvent) => {
+  const submit = async (event: FormEvent) => {
     event.preventDefault();
-    onInvite(inviteName, inviteEmail);
+    try { await onInvite(inviteName, inviteEmail); }
+    catch (error) { toast(errorText(error), "error"); return; }
     setInviteName("");
     setInviteEmail("");
     onClose();
@@ -3760,16 +3062,8 @@ const PERMISSION_AREAS = [
 const ROLE_KEYS: RoleKey[] = ["Owner", "Admin", "User", "Reporter"];
 const ACCESS_LEVELS: AccessLevel[] = ["View", "Edit", "Modify"];
 
-const DEFAULT_PERMISSIONS: PermissionMatrix = {
-  tickets: { Owner: "Modify", Admin: "Modify", User: "Edit", Reporter: "Edit" },
-  modules: { Owner: "Modify", Admin: "Modify", User: "Edit", Reporter: "View" },
-  notes: { Owner: "Modify", Admin: "Modify", User: "Edit", Reporter: "View" },
-  reports: { Owner: "Modify", Admin: "Modify", User: "View", Reporter: "View" },
-  members: { Owner: "Modify", Admin: "Modify", User: "View", Reporter: "View" },
-  files: { Owner: "Modify", Admin: "Modify", User: "Edit", Reporter: "Edit" },
-};
-
 function UsersPage({
+  currentUser,
   tickets,
   setTickets,
   members,
@@ -3777,6 +3071,7 @@ function UsersPage({
   onOpenInvite,
   query,
 }: {
+  currentUser: User;
   tickets: Ticket[];
   setTickets: React.Dispatch<React.SetStateAction<Ticket[]>>;
   members: User[];
@@ -3789,30 +3084,17 @@ function UsersPage({
   const [menuId, setMenuId] = useState<string | null>(null);
   const [profile, setProfile] = useState<User | null>(null);
   const [focusedRole, setFocusedRole] = useState<RoleKey | null>(null);
-  const [permissions, setPermissions] = useState<PermissionMatrix>(() => {
-    const saved = localStorage.getItem("issudesk-role-permissions");
-    if (!saved) return DEFAULT_PERMISSIONS;
-    try {
-      return JSON.parse(saved) as PermissionMatrix;
-    } catch {
-      return DEFAULT_PERMISSIONS;
-    }
-  });
-  useEffect(
-    () => localStorage.setItem("issudesk-role-permissions", JSON.stringify(permissions)),
-    [permissions],
-  );
-  const setPermission = (areaId: string, role: RoleKey, level: AccessLevel) => {
-    if (role === "Owner") return;
-    setPermissions((current) => ({
-      ...current,
-      [areaId]: { ...current[areaId], [role]: level },
-    }));
+  const permissionOverrides = useQuery(api.workspace.permissions, {});
+  const savePermission = useMutation(api.workspace.savePermission);
+  const permissions: PermissionMatrix = { ...DEFAULT_PERMISSIONS, ...permissionOverrides };
+  const setPermission = (area: string, role: RoleKey, level: AccessLevel) => {
+    if (role !== "Owner") runTask(savePermission({ area, role, level }));
   };
+  const resetPermissions = useMutation(api.workspace.resetPermissions);
   const countAccess = (role: RoleKey, level: AccessLevel) =>
     PERMISSION_AREAS.filter((area) => permissions[area.id]?.[role] === level).length;
   const displayRole = (user: User) => {
-    if (user.id === "u1") return "Owner";
+    if (user.owner) return "Owner";
     if (user.role === "Admin") return "Admin";
     if (user.role === "Agent") return "User";
     return "Reporter";
@@ -3858,7 +3140,7 @@ function UsersPage({
               status: "Assigned",
               history: [
                 ...ticket.history,
-                makeHistory("u1", `assigned this ticket to ${user.name}`, "assignment", 0),
+                makeHistory(currentUser.id, `assigned this ticket to ${user.name}`, "assignment", 0),
               ],
             }
           : ticket,
@@ -3964,12 +3246,12 @@ function UsersPage({
                         <span className="person-cell">
                           <Avatar user={user} size="sm" />
                           {user.name}
-                          {user.id === "u1" && <small>(you)</small>}
+                          {user.id === currentUser.id && <small>(you)</small>}
                           <small>{user.email}</small>
                         </span>
                       </td>
                       <td>
-                        {user.id === "u1" ? (
+                        {user.owner ? (
                           <span className="owner-role">
                             <Crown size={15} /> Owner
                           </span>
@@ -4023,7 +3305,7 @@ function UsersPage({
                             >
                               <Copy size={16} /> Copy email
                             </button>
-                            {user.id !== "u1" && (
+                            {!user.owner && (
                               <button
                                 className={user.status === "Deactivated" ? "" : "danger"}
                                 onClick={() => toggleDeactivate(user)}
@@ -4097,7 +3379,7 @@ function UsersPage({
                 <button
                   type="button"
                   className="button"
-                  onClick={() => setPermissions(DEFAULT_PERMISSIONS)}
+                  onClick={() => runTask(resetPermissions({}))}
                 >
                   <RotateCcw size={15} /> Reset defaults
                 </button>
@@ -4216,122 +3498,36 @@ const formatBytes = (bytes?: number) => {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 };
 
-const SEED_FILE_CONTENTS: Record<
-  string,
-  { size: string; summary: string; rows?: string[][]; text?: string }
-> = {
-  "fees-export-error.png": {
-    size: "248 KB",
-    summary: "Captured UI screenshot showing the Fees & Commission statement export stalled.",
-  },
-  "time-deposit-calc.pdf": {
-    size: "412 KB",
-    summary: "Withholding tax & maturity interest audit calculation worksheet for Time Deposit.",
-    text: [
-      "ISSUDESK AUDIT WORKSHEET — TIME DEPOSIT MATURITY",
-      "===================================================",
-      "Ticket Reference : TKT-0006",
-      "Module           : Time Deposit",
-      "Principal Amount : 50,000.00",
-      "Term / Rate      : 180 Days @ 8.50% p.a.",
-      "Gross Interest   : 2,095.89",
-      "Withholding Tax  : 314.38 (15.0% statutory deduction)",
-      "Net Payout       : 51,781.51",
-      "",
-      "Root Cause: Maturity preview cached pre-tax interest.",
-      "Resolution: Cache invalidated; withholding tax deduction applied.",
-    ].join("\n"),
-  },
-  "gl-reconciliation.csv": {
-    size: "18.4 KB",
-    summary: "General Ledger inter-branch fee reversal reconciliation extract.",
-    rows: [
-      ["Journal ID", "Account Code", "Branch", "Transaction Ref", "Debit", "Credit", "Status"],
-      ["GL-9041", "4012-FEE-REV", "Main Branch", "TXN-88210", "1,250.00", "0.00", "Posted"],
-      ["GL-9042", "2090-SUSPENSE", "Branch 04", "TXN-88214", "0.00", "1,250.00", "Delayed"],
-      ["GL-9043", "4012-FEE-REV", "Branch 02", "TXN-88229", "420.00", "0.00", "Posted"],
-      ["GL-9044", "2090-SUSPENSE", "Branch 02", "TXN-88229", "0.00", "420.00", "Pending Sync"],
-    ],
-    text: [
-      "Journal ID,Account Code,Branch,Transaction Ref,Debit,Credit,Status",
-      "GL-9041,4012-FEE-REV,Main Branch,TXN-88210,1250.00,0.00,Posted",
-      "GL-9042,2090-SUSPENSE,Branch 04,TXN-88214,0.00,1250.00,Delayed",
-      "GL-9043,4012-FEE-REV,Branch 02,TXN-88229,420.00,0.00,Posted",
-      "GL-9044,2090-SUSPENSE,Branch 02,TXN-88229,0.00,420.00,Pending Sync",
-    ].join("\n"),
-  },
-};
+const fileKey = (ticketId: string, name: string) => JSON.stringify([ticketId, name]);
 
-function downloadAttachment(
-  name: string,
-  meta?: UploadedFileMeta,
-) {
-  if (meta?.dataUrl) {
-    const link = document.createElement("a");
-    link.href = meta.dataUrl;
-    link.download = name;
-    link.click();
-    return;
-  }
-  const seed = SEED_FILE_CONTENTS[name];
-  const body =
-    meta?.textContent ??
-    seed?.text ??
-    `IssuDesk attachment preview for ${name}\n${seed?.summary ?? ""}`;
-  const url = URL.createObjectURL(new Blob([body], { type: "text/plain;charset=utf-8" }));
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = name;
-  link.click();
-  URL.revokeObjectURL(url);
+async function readAttachment(token: string | null, meta: UploadedFileMeta) {
+  const response = await fetch(fileEndpoint({ id: meta.id }), { headers: { Authorization: `Bearer ${token ?? ""}` } });
+  if (!response.ok) throw new Error("Attachment unavailable");
+  return response.blob();
 }
 
-function readUploadedFiles(
-  fileList: FileList | null,
-  onLoaded: (items: UploadedFileMeta[]) => void,
-) {
-  const arr = Array.from(fileList ?? []);
-  if (arr.length === 0) return;
-  Promise.all(
-    arr.map(
-      (file) =>
-        new Promise<UploadedFileMeta>((resolve) => {
-          const isText =
-            file.type.startsWith("text/") ||
-            /\.(csv|tsv|txt|md|json|log)$/i.test(file.name);
-          const dataReader = new FileReader();
-          dataReader.onload = () => {
-            const dataUrl = typeof dataReader.result === "string" ? dataReader.result : undefined;
-            if (isText) {
-              const textReader = new FileReader();
-              textReader.onload = () =>
-                resolve({
-                  name: file.name,
-                  size: file.size,
-                  type: file.type,
-                  dataUrl,
-                  textContent:
-                    typeof textReader.result === "string" ? textReader.result : undefined,
-                });
-              textReader.onerror = () =>
-                resolve({ name: file.name, size: file.size, type: file.type, dataUrl });
-              textReader.readAsText(file);
-            } else {
-              resolve({ name: file.name, size: file.size, type: file.type, dataUrl });
-            }
-          };
-          dataReader.onerror = () =>
-            resolve({ name: file.name, size: file.size, type: file.type });
-          dataReader.readAsDataURL(file);
-        }),
-    ),
-  ).then(onLoaded);
+function useDownloadAttachment() {
+  const token = useAuthToken();
+  return async (name: string, meta?: UploadedFileMeta) => {
+    if (!meta) return toast("Attachment unavailable", "error");
+    try {
+      const blob = await readAttachment(token, meta);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = name;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch {
+      toast("Could not download this attachment", "error");
+    }
+  };
 }
 
 function FilePreviewModal({
   name,
   ticket,
-  meta,
+  meta: file,
   onClose,
   onOpenTicket,
 }: {
@@ -4343,7 +3539,33 @@ function FilePreviewModal({
 }) {
   const ext = getFileExt(name).toUpperCase();
   const category = getFileCategory(name);
-  const seed = SEED_FILE_CONTENTS[name];
+  const token = useAuthToken();
+  const downloadAttachment = useDownloadAttachment();
+  const [preview, setPreview] = useState<UploadedFileMeta>();
+  const [previewError, setPreviewError] = useState(false);
+  const meta = preview?.id === file?.id ? preview : undefined;
+  useEffect(() => {
+    if (!file) return;
+    let active = true;
+    let url: string | undefined;
+    setPreviewError(false);
+    void readAttachment(token, file).then(async blob => {
+      if (!active) return;
+      if (category === "image" && /^image\/(png|jpeg|gif|webp|avif|bmp)$/i.test(file.type) || ext === "PDF") {
+        url = URL.createObjectURL(new Blob([blob], { type: ext === "PDF" ? "application/pdf" : file.type }));
+        setPreview({ ...file, dataUrl: url });
+      } else if (/\.(csv|tsv|txt|md|json|log)$/i.test(name) || file.type.startsWith("text/")) {
+        const textContent = await blob.slice(0, 128000).text();
+        if (active) setPreview({ ...file, textContent });
+      } else {
+        setPreview(file);
+      }
+    }).catch(() => { if (active) setPreviewError(true); });
+    return () => {
+      active = false;
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [file, token, category, ext, name]);
   const csvRows = useMemo(() => {
     if (category !== "spreadsheet") return null;
     if (meta?.textContent) {
@@ -4353,8 +3575,8 @@ function FilePreviewModal({
         .slice(0, 50)
         .map((line) => line.split(","));
     }
-    return seed?.rows ?? null;
-  }, [category, meta?.textContent, seed?.rows]);
+    return null;
+  }, [category, meta?.textContent]);
 
   return (
     <div
@@ -4368,7 +3590,7 @@ function FilePreviewModal({
             <div>
               <h2>{name}</h2>
               <p>
-                {meta ? formatBytes(meta.size) : seed?.size ?? "Attachment"} · Attached to{" "}
+                {file ? formatBytes(file.size) : "Attachment"} · Attached to{" "}
                 <b>{ticket.id}</b> ({ticket.module}) · {dateLabel(ticket.createdAt)}
               </p>
             </div>
@@ -4387,7 +3609,7 @@ function FilePreviewModal({
             <button
               type="button"
               className="button button-primary"
-              onClick={() => downloadAttachment(name, meta)}
+              onClick={() => downloadAttachment(name, file)}
             >
               <Download size={15} /> Download
             </button>
@@ -4401,27 +3623,6 @@ function FilePreviewModal({
           {category === "image" && meta?.dataUrl ? (
             <div className="file-preview-image-wrap">
               <img src={meta.dataUrl} alt={name} />
-            </div>
-          ) : category === "image" ? (
-            <div className="file-preview-mock-screen">
-              <div className="mock-browser-bar">
-                <i />
-                <i />
-                <i />
-                <span>CoreBanking · Fees &amp; Commission Statement Export</span>
-              </div>
-              <div className="mock-screen-content">
-                <AlertCircle size={28} color="#dc2626" />
-                <h3>Preparing download... (504 Gateway Timeout)</h3>
-                <p>
-                  Screenshot captured from <b>{ticket.module}</b> export queue ({ticket.id}). The
-                  batch statement generator stopped responding after 60s.
-                </p>
-                <div className="mock-progress-bar">
-                  <span />
-                </div>
-                <small>Captured: {fullDate(ticket.createdAt)} · {name}</small>
-              </div>
             </div>
           ) : category === "spreadsheet" && csvRows ? (
             <div className="file-preview-table-wrap">
@@ -4445,17 +3646,15 @@ function FilePreviewModal({
               </table>
             </div>
           ) : ext === "PDF" && meta?.dataUrl ? (
-            <iframe className="file-preview-frame" src={meta.dataUrl} title={name} />
+            <iframe sandbox="" className="file-preview-frame" src={meta.dataUrl} title={name} />
           ) : (
             <div className="file-preview-doc">
               <div className="file-preview-doc-meta">
                 <FileText size={18} />
-                <span>{seed?.summary ?? `Document preview for ${name}`}</span>
+                <span>{name}</span>
               </div>
               <pre>
-                {meta?.textContent ??
-                  seed?.text ??
-                  `Ticket: ${ticket.id} — ${ticket.title}\nModule: ${ticket.module}\nStatus: ${ticket.status}\n\n${ticket.description}`}
+                {meta?.textContent ?? (previewError ? "Could not load the preview." : meta ? "Preview unavailable for this file type." : "Loading preview…")}
               </pre>
             </div>
           )}
@@ -4480,6 +3679,7 @@ function FilesPage({
   onSelectTicket: (ticket: Ticket) => void;
   query: string;
 }) {
+  const downloadAttachment = useDownloadAttachment();
   const [typeFilter, setTypeFilter] = useState<FileTab>("All");
   const allFiles = tickets.flatMap((ticket) =>
     ticket.attachments.map((name) => ({
@@ -4487,8 +3687,8 @@ function FilesPage({
       ticket,
       category: getFileCategory(name),
       ext: getFileExt(name).toUpperCase(),
-      meta: filePreviews[name],
-      seed: SEED_FILE_CONTENTS[name],
+      meta: filePreviews[fileKey(ticket.id, name)],
+
     })),
   );
   const shown = allFiles.filter((item) => {
@@ -4560,7 +3760,7 @@ function FilesPage({
             </tr>
           </thead>
           <tbody>
-            {shown.map(({ name, ticket, category, ext, meta, seed }, index) => {
+            {shown.map(({ name, ticket, category, ext, meta }, index) => {
               const Icon =
                 category === "image"
                   ? FileImage
@@ -4603,7 +3803,7 @@ function FilesPage({
                     </span>
                   </td>
                   <td className="muted-cell">
-                    {meta ? formatBytes(meta.size) : (seed?.size ?? "Attachment")}
+                    {meta ? formatBytes(meta.size) : ("Attachment")}
                   </td>
                   <td className="muted-cell">{dateLabel(ticket.createdAt)}</td>
                   <td className="col-actions" onClick={(event) => event.stopPropagation()}>
@@ -4687,7 +3887,7 @@ function TicketDetail({
   onUpdate: (ticket: Ticket) => void;
   filePreviews: Record<string, UploadedFileMeta>;
   onViewFile: (name: string, ticket: Ticket) => void;
-  onUploadFiles: (items: UploadedFileMeta[]) => void;
+  onUploadFiles: (items: File[]) => void;
   onStep: (direction: 1 | -1) => void;
   hasPrev: boolean;
   hasNext: boolean;
@@ -4695,6 +3895,8 @@ function TicketDetail({
   onDuplicate: () => void;
   onDelete: () => void;
 }) {
+  const userById = useUserLookup();
+  const people = usePeople();
   const [newStep, setNewStep] = useState("");
   const [mainTab, setMainTab] = useState<"details" | "resolution">("details");
   const [sideTab, setSideTab] = useState<"activity" | "attachments">("activity");
@@ -4771,21 +3973,20 @@ function TicketDetail({
     });
     setComment("");
   };
-  const visibleHistory = ticket.history.filter((item) => !item.internal || canWork);
+  const eventFeed = usePaginatedQuery(api.tickets.history, { id: ticket.id }, { initialNumItems: 30 });
+  const visibleHistory = eventFeed.status === "LoadingFirstPage"
+    ? ticket.history.filter(item => !item.internal || canWork)
+    : eventFeed.results.slice().reverse();
   // The conversation reads oldest to newest, so keep the latest message in view.
   const chatRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     chatRef.current?.parentElement?.scrollTo({ top: chatRef.current.scrollHeight });
   }, [visibleHistory.length, sideTab]);
+  const downloadAttachment = useDownloadAttachment();
   const attachFile = (fileList: FileList | null) => {
     const file = fileList?.[0];
     if (!file) return;
-    readUploadedFiles(fileList, (loaded) => onUploadFiles(loaded));
-    onUpdate({
-      ...ticket,
-      attachments: [...ticket.attachments, file.name],
-      history: [...ticket.history, makeHistory(currentUser.id, `attached ${file.name}`, "file", 0)],
-    });
+    onUploadFiles([file]);
     setSideTab("attachments");
   };
   const color = moduleColor(ticket.module);
@@ -4932,7 +4133,7 @@ function TicketDetail({
                         aria-label="Status"
                         value={ticket.status}
                         onChange={(event) => updateStatus(event.target.value as Status)}
-                        disabled={!canWork && !["Resolved", "Closed"].includes(ticket.status)}
+                        disabled={!canWork}
                       >
                         {STATUSES.map((status) => (
                           <option key={status}>{status}</option>
@@ -4990,7 +4191,7 @@ function TicketDetail({
                         }}
                       >
                         <option value="">Unassigned</option>
-                        {USERS.filter((user) => user.role !== "Reporter").map((user) => (
+                        {people.filter((user) => user.role !== "Reporter" && user.status === "Active").map((user) => (
                           <option value={user.id} key={user.id}>
                             {user.name}
                           </option>
@@ -5379,7 +4580,7 @@ function TicketDetail({
                     <Check size={15} /> Save summary
                   </button>
                 )}
-                {["Resolved", "Closed"].includes(ticket.status) && (
+                {["Resolved", "Closed"].includes(ticket.status) && ticket.reporterId === currentUser.id && (
                   <div className="csat">
                     <span>How well was this ticket handled?</span>
                     <div className="csat-stars" role="group" aria-label="Satisfaction rating">
@@ -5436,6 +4637,9 @@ function TicketDetail({
               <>
                 <div className="detail-scroll">
                   <div className="chat" ref={chatRef}>
+                    {eventFeed.status === "CanLoadMore" && (
+                      <button className="button" onClick={() => eventFeed.loadMore(30)}>Load earlier activity</button>
+                    )}
                     {visibleHistory.map((item) => {
                       const author = userById(item.authorId);
                       const message = item.kind === "comment" && item.text.match(COMMENT_PREFIX);
@@ -5541,7 +4745,7 @@ function TicketDetail({
                             type="button"
                             className="icon-button"
                             title={`Download ${name}`}
-                            onClick={() => downloadAttachment(name, filePreviews[name])}
+                            onClick={() => downloadAttachment(name, filePreviews[fileKey(ticket.id, name)])}
                           >
                             <Download size={15} />
                           </button>
@@ -5569,19 +4773,16 @@ function NewTicketModal({
   currentUser,
   onClose,
   onCreate,
-  nextId,
   defaultAssigneeId,
-  onUploadFiles,
   settings,
 }: {
   currentUser: User;
   onClose: () => void;
-  onCreate: (ticket: Ticket) => void;
-  nextId: string;
+  onCreate: (ticket: Ticket, files: File[]) => Promise<void>;
   defaultAssigneeId?: string;
-  onUploadFiles: (items: UploadedFileMeta[]) => void;
   settings: WorkspaceSettings;
 }) {
+  const people = usePeople();
   const [assigneeId, setAssigneeId] = useState(defaultAssigneeId ?? "");
   const [tags, setTags] = useState<string[]>([]);
   const [title, setTitle] = useState("");
@@ -5589,12 +4790,16 @@ function NewTicketModal({
   const [category, setCategory] = useState(CATEGORIES[0]);
   const [priority, setPriority] = useState<Priority>("Medium");
   const [module, setModule] = useState(MODULES[0]);
-  const [files, setFiles] = useState<string[]>([]);
+  const [files, setFiles] = useState<File[]>([]);
+  const [saving, setSaving] = useState(false);
   const dueDays = settings.sla[priority];
-  const submit = (event: FormEvent) => {
+  const submit = async (event: FormEvent) => {
     event.preventDefault();
-    onCreate({
-      id: nextId,
+    if (saving) return;
+    setSaving(true);
+    try {
+      await onCreate({
+      id: "",
       title,
       description,
       category,
@@ -5605,10 +4810,15 @@ function NewTicketModal({
       createdAt: new Date().toISOString(),
       dueDate: new Date(Date.now() + dueDays * 86400000).toISOString(),
       status: assigneeId ? "Assigned" : "New",
-      attachments: files,
+      attachments: [],
       tags,
       history: [makeHistory(currentUser.id, "created this ticket", "created", 0)],
-    });
+      }, files);
+    } catch (error) {
+      toast(errorText(error), "error");
+    } finally {
+      setSaving(false);
+    }
   };
   return (
     <div className="modal-backdrop">
@@ -5674,7 +4884,7 @@ function NewTicketModal({
               Assignee
               <Select value={assigneeId} onChange={(event) => setAssigneeId(event.target.value)}>
                 <option value="">Unassigned</option>
-                {USERS.filter((user) => user.role !== "Reporter").map((user) => (
+                {people.filter((user) => user.role !== "Reporter" && user.status === "Active").map((user) => (
                   <option value={user.id} key={user.id}>
                     {user.name}
                   </option>
@@ -5713,13 +4923,9 @@ function NewTicketModal({
             <input
               type="file"
               multiple
-              onChange={(event) => {
-                const names = Array.from(event.target.files ?? []).map((file) => file.name);
-                setFiles(names);
-                readUploadedFiles(event.target.files, (loaded) => onUploadFiles(loaded));
-              }}
+              onChange={(event) => setFiles(Array.from(event.target.files ?? []))}
             />
-            {files.length > 0 && <small>{files.join(", ")}</small>}
+            {files.length > 0 && <small>{files.map(file => file.name).join(", ")}</small>}
           </label>
         </div>
         <footer>
@@ -5731,7 +4937,7 @@ function NewTicketModal({
             <button type="button" className="button" onClick={onClose}>
               Cancel
             </button>
-            <button className="button button-primary">Create {nextId}</button>
+            <button className="button button-primary" disabled={saving}>Create ticket</button>
           </div>
         </footer>
       </form>
@@ -5750,16 +4956,17 @@ function ReportsPage({
   currentUser: User;
   onSelect: (ticket: Ticket) => void;
 }) {
+  const userById = useUserLookup();
   const [period, setPeriod] = useState("30");
   const [moduleFilter, setModuleFilter] = useState("All");
   const [scope, setScope] = useState<"All" | "Open" | "Resolved">("All");
   const [selectedMemberId, setSelectedMemberId] = useState<string>("all");
 
   const roleLabel = (user: User) =>
-    user.id === "u1" ? "Owner" : user.role === "Agent" ? "User" : user.role;
+    user.owner ? "Owner" : user.role === "Agent" ? "User" : user.role;
 
   const scopedTickets = tickets.filter((ticket) => {
-    const ageDays = Math.abs((now.getTime() - new Date(ticket.createdAt).getTime()) / 86400000);
+    const ageDays = Math.abs((Date.now() - new Date(ticket.createdAt).getTime()) / 86400000);
     if (period !== "all" && ageDays > Number(period)) return false;
     if (moduleFilter !== "All" && ticket.module !== moduleFilter) return false;
     if (scope === "Open" && ["Resolved", "Closed"].includes(ticket.status)) return false;
@@ -5951,7 +5158,7 @@ function ReportsPage({
   };
 
   const periodLabel =
-    period === "all" ? "All recorded dates" : `Last ${period} days (ending Dec 10, 2026)`;
+    period === "all" ? "All recorded dates" : `Last ${period} days`;
 
   return (
     <div className="page reports-page">
@@ -6024,7 +5231,7 @@ function ReportsPage({
               <span className="report-badge">ISSUDESK · INDIVIDUAL PERFORMANCE REPORT</span>
               <div className="report-meta-pills">
                 <span>Member ID: {selectedPerson.id.toUpperCase()}</span>
-                <span>Generated: Dec 10, 2026</span>
+                <span>Generated {fullDateYear(currentDate().toISOString())}</span>
                 <span>Prepared by: {currentUser.name}</span>
               </div>
             </div>
@@ -6294,8 +5501,8 @@ function ReportsPage({
             <div className="report-masthead-top">
               <span className="report-badge">ISSUDESK · SUPPORT OPERATIONS REPORT</span>
               <div className="report-meta-pills">
-                <span>Report ID: RPT-2026-12</span>
-                <span>Generated: Dec 10, 2026</span>
+                <span>Report generated from workspace tickets</span>
+                <span>Generated {fullDateYear(currentDate().toISOString())}</span>
                 <span>Prepared by: {currentUser.name}</span>
               </div>
             </div>
@@ -6638,6 +5845,7 @@ function SettingsPage({
   tickets: Ticket[];
   canEdit: boolean;
 }) {
+  const people = usePeople();
   const [tab, setTab] = useState<SettingsTab>("SLA targets");
   const [replyTitle, setReplyTitle] = useState("");
   const [replyBody, setReplyBody] = useState("");
@@ -6650,7 +5858,7 @@ function SettingsPage({
     ruleField === "module" ? MODULES : ruleField === "category" ? CATEGORIES : PRIORITIES;
   const ruleTargets =
     ruleAction === "assign"
-      ? USERS.filter((user) => user.role !== "Reporter").map((user) => ({
+      ? people.filter((user) => user.role !== "Reporter" && user.status === "Active").map((user) => ({
           value: user.id,
           label: user.name,
         }))
@@ -7081,7 +6289,7 @@ function SettingsPage({
                     </td>
                     <td>
                       <span className="muted-inline">{RULE_ACTIONS[rule.action]}</span>{" "}
-                      {ruleTargetLabel(rule)}
+                      {ruleTargetLabel(rule, people)}
                     </td>
                     <td>
                       {canEdit ? (
@@ -7153,10 +6361,11 @@ function KnowledgePage({
   currentUser: User;
   query: string;
 }) {
+  const userById = useUserLookup();
   const [category, setCategory] = useState("All");
   const [openId, setOpenId] = useState<string | null>(null);
   const [draft, setDraft] = useState<Article | null>(null);
-  const [voted, setVoted] = useState<Record<string, "up" | "down">>({});
+  const voted = Object.fromEntries(articles.map(item => [item.id, item.myVote]));
   const article = articles.find((item) => item.id === openId);
   const dateLabel = (value: string) =>
     new Date(value).toLocaleDateString(undefined, {
@@ -7198,7 +6407,6 @@ function KnowledgePage({
   };
   const vote = (id: string, direction: "up" | "down") => {
     if (voted[id]) return;
-    setVoted((current) => ({ ...current, [id]: direction }));
     setArticles((current) =>
       current.map((item) =>
         item.id === id
@@ -7450,70 +6658,134 @@ function ShortcutsModal({ onClose }: { onClose: () => void }) {
 }
 
 export default function App() {
-  const [members, setMembers] = useState<User[]>(() => withAccounts(USERS));
-  const [sessionId, setSessionId] = useState<string | null>(readSession);
-  const user = members.find((item) => item.id === sessionId && item.status !== "Deactivated");
-  // The workspace applies the theme itself; the sign-in screen needs it too.
+  const { isAuthenticated, isLoading } = useConvexAuth();
+  const profile = useQuery(api.users.me, isAuthenticated ? {} : "skip");
+  const initialize = useMutation(api.users.initialize);
+  const { signOut } = useAuthActions();
+  const [setupError, setSetupError] = useState("");
   useEffect(() => {
-    if (user) return;
+    if (isAuthenticated && profile === null) {
+      setSetupError("");
+      void initialize({}).catch(error => setSetupError(errorText(error)));
+    }
+  }, [isAuthenticated, profile, initialize]);
+  useEffect(() => {
+    if (isAuthenticated) return;
     const mode = localStorage.getItem("issudesk-theme-mode");
-    const dark =
-      mode === "dark" || (mode === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+    const dark = mode === "dark" || (mode === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
     document.documentElement.dataset.theme = dark ? "dark" : "light";
     document.documentElement.dataset.accent = localStorage.getItem("issudesk-theme-accent") ?? "violet";
-  }, [user]);
-  if (!user)
-    return (
-      <>
-        <AuthScreen
-          members={members}
-          onCreate={(created) => setMembers((current) => [...current, created])}
-          onSignIn={(id, remember) => {
-            writeSession(id, remember);
-            setSessionId(id);
-          }}
-        />
-        <UiRuntime />
-      </>
-    );
+  }, [isAuthenticated]);
+  if (isLoading || (isAuthenticated && !profile && !setupError)) return <main className="auth-main">Opening IssuDesk…</main>;
+  if (!isAuthenticated) return <><AuthScreen /><UiRuntime /></>;
+  if (!profile || profile.status !== "Active") return (
+    <main className="auth-main">
+      <p>{setupError || "Your account is deactivated. Contact a workspace administrator."}</p>
+      <button className="button" onClick={() => runTask(signOut())}>Sign out</button>
+    </main>
+  );
+  return <ConnectedWorkspace key={profile.id} currentUser={profile} onSignOut={() => runTask(signOut())} />;
+}
+
+type Setter<T> = React.Dispatch<React.SetStateAction<T>>;
+const resolveState = <T,>(next: React.SetStateAction<T>, current: T) =>
+  typeof next === "function" ? (next as (value: T) => T)(current) : next;
+
+function ConnectedWorkspace({ currentUser, onSignOut }: { currentUser: User; onSignOut: () => void }) {
+  const members = useQuery(api.users.list, {});
+  const heartbeat = useMutation(api.users.heartbeat);
+  useEffect(() => {
+    runTask(heartbeat({}));
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === "visible") runTask(heartbeat({}));
+    }, 60000);
+    return () => window.clearInterval(interval);
+  }, [heartbeat]);
+  if (!members) return <main className="auth-main">Loading workspace…</main>;
   return (
-    <Workspace
-      key={user.id}
-      userId={user.id}
-      members={members}
-      setMembers={setMembers}
-      onSignOut={() => {
-        writeSession(null);
-        setSessionId(null);
-        toast("Signed out");
-      }}
-    />
+    <PeopleContext.Provider value={members}>
+      <Workspace currentUser={currentUser} members={members} onSignOut={onSignOut} />
+    </PeopleContext.Provider>
   );
 }
 
-function Workspace({
-  userId,
-  members,
-  setMembers,
-  onSignOut,
-}: {
-  userId: string;
+function Workspace({ currentUser, members, onSignOut }: {
+  currentUser: User;
   members: User[];
-  setMembers: Dispatch<SetStateAction<User[]>>;
   onSignOut: () => void;
 }) {
-  const [tickets, setTickets] = useLocalTickets();
-  const [profileOpen, setProfileOpen] = useState(false);
-  const [notifications, setNotifications] = useState<NotificationItem[]>(NOTIFICATIONS);
-  const [activeInboxId, setActiveInboxId] = useState<string | null>(NOTIFICATIONS[0]?.id ?? null);
-  const [filePreviews, setFilePreviews] = useState<Record<string, UploadedFileMeta>>({});
-  const [previewFile, setPreviewFile] = useState<{ name: string; ticket: Ticket } | null>(null);
-  const registerUploadedFiles = (items: UploadedFileMeta[]) => {
-    setFilePreviews((current) => {
-      const next = { ...current };
-      for (const item of items) next[item.name] = item;
-      return next;
+  const ticketFeed = usePaginatedQuery(api.tickets.list, {}, { initialNumItems: 25 });
+  const tickets: Ticket[] = ticketFeed.results;
+  const { status: ticketFeedStatus, loadMore: loadTickets } = ticketFeed;
+  useEffect(() => {
+    if (ticketFeedStatus === "CanLoadMore") loadTickets(50);
+  }, [ticketFeedStatus, loadTickets]);
+  const changeTickets = useMutation(api.tickets.change);
+  const createTicket = useMutation(api.tickets.create);
+  const changeMember = useMutation(api.users.changeMember);
+  const saveProfile = useMutation(api.users.saveProfile);
+  const invite = useMutation(api.users.invite);
+  const setMembers: Setter<User[]> = next => {
+    const updated = resolveState(next, members);
+    for (const person of updated) {
+      const previous = members.find(item => item.id === person.id);
+      if (!previous) continue;
+      const role = previous.role !== person.role ? person.role : undefined;
+      const status = previous.status !== person.status && person.status !== "Pending" ? person.status : undefined;
+      if (role || status) runTask(changeMember({ id: person.id, role, status }));
+    }
+  };
+  const setTickets: Setter<Ticket[]> = next => {
+    const updated = new Map(resolveState(next, tickets).map(ticket => [ticket.id, ticket]));
+    const changes = tickets.flatMap(ticket => {
+      const after = updated.get(ticket.id);
+      if (!after) return [{ id: ticket.id, before: {}, after: {}, events: [], remove: true }];
+      if (after === ticket) return [];
+      const fields = diff(ticket, after, ["id", "history", "files", "attachments"]);
+      const historyIds = new Set(ticket.history.map(event => event.id));
+      const events = after.history.filter(event => !historyIds.has(event.id)).map(({ id, text, kind, internal }) => ({ id, text, kind, internal }));
+      return Object.keys(fields.after).length || events.length ? [{ id: ticket.id, ...fields, events, remove: false }] : [];
     });
+    if (changes.length) runTask(changeTickets({ changes }));
+  };
+  const [profileOpen, setProfileOpen] = useState(false);
+  const notificationFeed = usePaginatedQuery(api.notifications.mine, {}, { initialNumItems: 50 });
+  const notifications: NotificationItem[] = notificationFeed.results;
+  const { status: notificationStatus, loadMore: loadNotifications } = notificationFeed;
+  useEffect(() => {
+    if (notificationStatus === "CanLoadMore") loadNotifications(100);
+  }, [notificationStatus, loadNotifications]);
+  const markRead = useMutation(api.notifications.markRead);
+  const reply = useMutation(api.notifications.reply);
+  const setNotifications: Setter<NotificationItem[]> = next => {
+    const updated = resolveState(next, notifications);
+    const ids = updated.filter(item => !item.unread && notifications.some(old => old.id === item.id && old.unread)).map(item => item.id);
+    if (ids.length) runTask(Promise.all(Array.from({ length: Math.ceil(ids.length / 250) }, (_, index) => markRead({ ids: ids.slice(index * 250, (index + 1) * 250) }))));
+  };
+  const [activeInboxId, setActiveInboxId] = useState<string | null>(null);
+  const [previewFile, setPreviewFile] = useState<{ name: string; ticket: Ticket } | null>(null);
+  const filePreviews = useMemo(() => Object.fromEntries(tickets.flatMap(ticket =>
+    (ticket.files ?? []).map(file => [fileKey(ticket.id, file.name), file])
+  )), [tickets]);
+  const token = useAuthToken();
+  const uploadFiles = async (ticketId: string, files: File[]) => {
+    for (const file of files) {
+      if (file.size > 10 * 1024 * 1024) {
+        toast(`${file.name} exceeds 10 MB`, "error");
+        continue;
+      }
+      try {
+        const response = await fetch(fileEndpoint({ ticketId, name: file.name }), {
+          method: "POST", body: file, headers: { Authorization: `Bearer ${token ?? ""}` },
+        });
+        if (!response.ok) {
+          const result = await response.json();
+          toast(result.error || `Could not upload ${file.name}`, "error");
+        }
+      } catch {
+        toast(`Could not upload ${file.name}`, "error");
+      }
+    }
   };
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => {
     const saved = localStorage.getItem("issudesk-theme-mode");
@@ -7552,7 +6824,6 @@ function Workspace({
   const [creating, setCreating] = useState(false);
   const [creatingAssignedToMe, setCreatingAssignedToMe] = useState(false);
   const [inviting, setInviting] = useState(false);
-  const currentUser = members.find((user) => user.id === userId) ?? USERS[0];
   const selected = tickets.find((ticket) => ticket.id === selectedId);
   const unreadNotificationCount = notifications.filter((item) => item.unread).length;
 
@@ -7568,79 +6839,40 @@ function Workspace({
     setPage("inbox");
   };
 
-  const replyToNotification = (notificationId: string, text: string) => {
-    const target = notifications.find((item) => item.id === notificationId);
-    setNotifications((current) =>
-      current.map((item) =>
-        item.id === notificationId
-          ? {
-              ...item,
-              unread: false,
-              replies: [
-                ...item.replies,
-                { id: crypto.randomUUID(), authorId: currentUser.id, text, time: "Just now" },
-              ],
-            }
-          : item,
-      ),
-    );
-    if (target?.ticketId) {
-      setTickets((current) =>
-        current.map((ticket) =>
-          ticket.id === target.ticketId
-            ? {
-                ...ticket,
-                history: [
-                  ...ticket.history,
-                  makeHistory(currentUser.id, `replied from inbox: ${text}`, "comment", 0),
-                ],
-              }
-            : ticket,
-        ),
-      );
+  const replyToNotification = (id: string, text: string) => runTask(reply({ id, text }));
+  const settings: WorkspaceSettings = useQuery(api.workspace.settings, {}) ?? DEFAULT_SETTINGS;
+  const saveSettings = useMutation(api.workspace.saveSettings);
+  const saveView = useMutation(api.workspace.view);
+  const setSettings: Setter<WorkspaceSettings> = next => {
+    const updated = resolveState(next, settings);
+    const changes = diff(settings, updated, ["views"]);
+    if (Object.keys(changes.after).length) runTask(saveSettings(changes));
+    for (const view of updated.views) {
+      if (settings.views.some(old => old.id === view.id)) continue;
+      const { id, ...details } = view;
+      runTask(saveView({ id, details, remove: false }));
+    }
+    for (const view of settings.views) if (!updated.views.some(item => item.id === view.id))
+      runTask(saveView({ id: view.id, remove: true }));
+  };
+  const articles: Article[] = useQuery(api.workspace.articles, {}) ?? [];
+  const saveArticle = useMutation(api.workspace.article);
+  const voteArticle = useMutation(api.workspace.vote);
+  const setArticles: Setter<Article[]> = next => {
+    const updated = resolveState(next, articles);
+    for (const { id } of articles) if (!updated.some(item => item.id === id)) runTask(saveArticle({ id, remove: true }));
+    for (const item of updated) {
+      const previous = articles.find(old => old.id === item.id);
+      if (item === previous) continue;
+      const { id, title, category, body } = item;
+      if (!previous || title !== previous.title || category !== previous.category || body !== previous.body)
+        runTask(saveArticle({ id, remove: false, details: { title, category, body } }));
+      else if (previous.helpful !== item.helpful || previous.unhelpful !== item.unhelpful)
+        runTask(voteArticle({ id, direction: item.helpful > previous.helpful ? "up" : "down" }));
     }
   };
-  const [settings, setSettings] = useState<WorkspaceSettings>(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem("issudesk-settings") ?? "null");
-      return saved ? { ...DEFAULT_SETTINGS, ...saved } : DEFAULT_SETTINGS;
-    } catch {
-      return DEFAULT_SETTINGS;
-    }
-  });
-  useEffect(() => localStorage.setItem("issudesk-settings", JSON.stringify(settings)), [settings]);
-  const [articles, setArticles] = useState<Article[]>(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem("issudesk-articles") ?? "null");
-      return Array.isArray(saved) ? saved : SEED_ARTICLES;
-    } catch {
-      return SEED_ARTICLES;
-    }
-  });
-  useEffect(() => localStorage.setItem("issudesk-articles", JSON.stringify(articles)), [articles]);
-  const monitoring = useMonitoring((title, body) =>
-    setNotifications((current) => [
-      {
-        id: crypto.randomUUID(),
-        userId: "u1",
-        kind: "status",
-        title,
-        body,
-        time: "Just now",
-        unread: true,
-        replies: [],
-      },
-      ...current,
-    ]),
-  );
-  const ops = useOperations(
-    members.filter((user) => user.role !== "Reporter" && user.status !== "Deactivated").map((user) => user.id),
-    (title, body) =>
-      setNotifications((current) => [
-        { id: crypto.randomUUID(), userId: "u1", kind: "status", title, body, time: "Just now", unread: true, replies: [] },
-        ...current,
-      ]),
-  );
+  const monitoring = useMonitoring(currentUser.role !== "Reporter");
+  const ops = useOperations(currentUser.role !== "Reporter");
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const pendingGo = useRef(0);
   const [search, setSearch] = useState("");
@@ -7653,6 +6885,7 @@ function Workspace({
     [collapsed],
   );
   const goTo = (id: string) => {
+    if (!canOpenPage(id, currentUser.role)) return;
     setPage(id);
     setSearch("");
   };
@@ -7720,24 +6953,18 @@ function Workspace({
           .slice(0, 6)
       : null;
   const selectedIndex = tickets.findIndex((ticket) => ticket.id === selectedId);
-  const nextId = useMemo(
-    () =>
-      `TKT-${String(Math.max(0, ...tickets.map((ticket) => Number(ticket.id.split("-")[1]))) + 1).padStart(4, "0")}`,
-    [tickets],
-  );
-  const chat = useChat(currentUser.id);
-  // Every way of raising a ticket goes through here, so each one arrives with
-  // its contact, environment, targets, owner and checklist already filled in.
+  const chat = useChat();
   const addTicket = (
     base: Ticket,
     source: TicketSource,
     origin: string,
     given: ("category" | "priority" | "module" | "dueDate")[],
-  ) => {
-    const ticket = enrichTicket(base, { source, origin, reporter: currentUser, settings, tickets, members, given });
-    setTickets((items) => [ticket, ...items]);
-    return ticket;
-  };
+    duplicateFrom?: string,
+  ) => createTicket({
+    title: base.title, description: base.description, category: base.category, priority: base.priority,
+    module: base.module, assigneeId: base.assigneeId, tags: base.tags ?? [], context: readEnvironment(),
+    source, origin, infer: given.length === 0, duplicateFrom,
+  });
   const updateTicket = (updated: Ticket) =>
     setTickets((items) => items.map((item) => (item.id === updated.id ? updated : item)));
   const toggleCompleteTicket = (ticket: Ticket) => {
@@ -7761,31 +6988,14 @@ function Workspace({
       ],
     });
   };
-  const inviteMember = (name: string, email: string) => {
-    const initials = name
-      .split(" ")
-      .map((part) => part[0])
-      .join("")
-      .slice(0, 2)
-      .toUpperCase();
-    setMembers((current) => [
-      ...current,
-      {
-        id: `u${current.length + 1}`,
-        name,
-        email,
-        initials,
-        role: "Reporter",
-        color: "#e5edff",
-        team: "Operations",
-        lastActive: "Invited now",
-        status: "Pending",
-      },
-    ]);
+  const inviteMember = async (name: string, email: string) => {
+    const result = await invite({ name, email });
+    toast(result.queued ? "Invitation queued" : "Invitation saved. Share the sign-up link with this member.");
   };
   const select = (ticket: Ticket) => setSelectedId(ticket.id);
   let content;
-  if (page === "home")
+  if (!canOpenPage(page, currentUser.role)) content = <EmptyState title="Page unavailable" text="Your workspace role cannot open this page." icon={ShieldCheck} />;
+  else if (page === "home")
     content = (
       <Dashboard
         tickets={tickets}
@@ -7838,7 +7048,7 @@ function Workspace({
         inboxMode={page === "inbox"}
         items={notifications}
         setItems={setNotifications}
-        selectedId={activeInboxId}
+        selectedId={activeInboxId ?? notifications[0]?.id ?? null}
         setSelectedId={setActiveInboxId}
         onOpenInbox={(id) => {
           setSearch("");
@@ -7851,7 +7061,7 @@ function Workspace({
     );
   else if (page === "activity") content = <ActivityPage tickets={tickets} query={search} />;
   else if (page === "timeline")
-    content = <TimelinePage tickets={tickets} setTickets={setTickets} query={search} />;
+    content = <TimelinePage currentUser={currentUser} tickets={tickets} setTickets={setTickets} query={search} />;
   else if (page === "calendar")
     content = <CalendarPage tickets={tickets} onSelect={select} query={search} />;
   else if (page === "reports")
@@ -7866,6 +7076,7 @@ function Workspace({
   else if (page === "users")
     content = (
       <UsersPage
+        currentUser={currentUser}
         tickets={tickets}
         setTickets={setTickets}
         members={members}
@@ -7893,7 +7104,7 @@ function Workspace({
         onOpenTicket={(ticketId) => setSelectedId(ticketId)}
         onCreateTicket={(incident, assigneeId) => {
           const base: Ticket = {
-            id: nextId,
+            id: "",
             title: incident.title,
             description: `${incident.detail} Raised from incident ${incident.id}.`,
             category: "Other",
@@ -7910,8 +7121,7 @@ function Workspace({
               makeHistory(currentUser.id, `created this ticket from ${incident.id}`, "created", 0),
             ],
           };
-          const ticket = addTicket(base, "Incident", incident.id, ["category", "priority", "module", "dueDate"]);
-          return ticket.id;
+          return addTicket(base, "Incident", incident.id, ["category", "priority", "module"]);
         }}
       />
     );
@@ -7937,7 +7147,7 @@ function Workspace({
         onCreateTicket={(request: OpsTicketRequest) =>
           addTicket(
             {
-              id: nextId,
+              id: "",
               title: request.title,
               description: request.description,
               category: request.category,
@@ -7954,7 +7164,7 @@ function Workspace({
             request.source,
             request.origin,
             ["category", "priority", "module"],
-          ).id
+          )
         }
       />
     );
@@ -7978,7 +7188,7 @@ function Workspace({
         onCreateTicket={(title, description, origin) =>
           addTicket(
             {
-              id: nextId,
+              id: "",
               title,
               description,
               category: "Other",
@@ -7994,7 +7204,7 @@ function Workspace({
             "Chat",
             origin,
             [],
-          ).id
+          )
         }
       />
     );
@@ -8101,7 +7311,7 @@ function Workspace({
           onUpdate={updateTicket}
           filePreviews={filePreviews}
           onViewFile={(name, ticket) => setPreviewFile({ name, ticket })}
-          onUploadFiles={registerUploadedFiles}
+          onUploadFiles={(files) => runTask(uploadFiles(selected.id, files))}
           onStep={(direction) => {
             const next = tickets[selectedIndex + direction];
             if (next) setSelectedId(next.id);
@@ -8114,7 +7324,7 @@ function Workspace({
           onDuplicate={() => {
             const copy: Ticket = {
               ...selected,
-              id: nextId,
+              id: "",
               title: `${selected.title} (copy)`,
               status: selected.assigneeId ? "Assigned" : "New",
               favorite: false,
@@ -8131,8 +7341,7 @@ function Workspace({
                 makeHistory(currentUser.id, `duplicated this ticket from ${selected.id}`, "created", 0),
               ],
             };
-            setTickets((items) => [copy, ...items]);
-            setSelectedId(copy.id);
+            runTask(addTicket(copy, "Web form", selected.id, ["category", "priority", "module"], selected.id).then(setSelectedId));
           }}
           onDelete={() => {
             setTickets((items) => items.filter((item) => item.id !== selected.id));
@@ -8144,34 +7353,14 @@ function Workspace({
         <NewTicketModal
           currentUser={currentUser}
           onClose={() => setCreating(false)}
-          nextId={nextId}
           defaultAssigneeId={creatingAssignedToMe ? currentUser.id : undefined}
-          onUploadFiles={registerUploadedFiles}
           settings={settings}
-          onCreate={(created) => {
-            const ticket = addTicket(created, "Web form", `the ${page} page`, [
-              "category",
-              "priority",
-              "module",
-              "dueDate",
-            ]);
-            setNotifications((current) => [
-              {
-                id: crypto.randomUUID(),
-                userId: currentUser.id,
-                ticketId: ticket.id,
-                kind: "assignment",
-                title: `${currentUser.name} created ${ticket.id}`,
-                body: `${ticket.title} · ${ticket.module} (${ticket.priority})`,
-                time: "Just now",
-                unread: true,
-                replies: [],
-              },
-              ...current,
-            ]);
+          onCreate={async (created, files) => {
+            const id = await addTicket(created, "Web form", `the ${page} page`, ["category", "priority", "module"]);
             setCreating(false);
-            setSelectedId(ticket.id);
-            toast(`${ticket.id} created`);
+            setSelectedId(id);
+            toast(`${id} created`);
+            await uploadFiles(id, files);
           }}
         />
       )}
@@ -8179,7 +7368,7 @@ function Workspace({
         <FilePreviewModal
           name={previewFile.name}
           ticket={previewFile.ticket}
-          meta={filePreviews[previewFile.name]}
+          meta={filePreviews[fileKey(previewFile.ticket.id, previewFile.name)]}
           onClose={() => setPreviewFile(null)}
           onOpenTicket={(ticket) => setSelectedId(ticket.id)}
         />
@@ -8189,9 +7378,7 @@ function Workspace({
         <ProfileModal
           user={currentUser}
           onClose={() => setProfileOpen(false)}
-          onSave={(saved) =>
-            setMembers((current) => current.map((item) => (item.id === saved.id ? saved : item)))
-          }
+          onSave={(saved) => saveProfile({ name: saved.name, team: saved.team })}
         />
       )}
       {page !== "messages" && !profileOpen && !selected && !creating && !inviting && !shortcutsOpen && !previewFile && (

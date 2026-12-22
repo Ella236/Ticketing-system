@@ -1,6 +1,6 @@
 # IssuDesk on Convex: backend design plan
 
-Status: proposal, nothing built yet. Written 22 December 2026.
+Written 22 December 2026 as the original proposal. See [Convex setup](convex-setup.md) for the implemented deployment workflow and HTTP contracts.
 
 ## 1. Where we are and what changes
 

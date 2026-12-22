@@ -1,20 +1,18 @@
-// Server monitoring, incidents and on-call. There is no agent or backend in this
-// app, so host metrics are generated deterministically in the browser and every
-// screen that shows them is labelled as simulated.
+import { useMutation, useQuery } from "convex/react";
+import { api } from "../convex/_generated/api";
+import { diff, runTask } from "./backend";
+import { nextHandoff, onCallAt, peopleOn, rotationActive, type Rotation, type Override, type Cadence } from "../shared/oncall";
 import { type FormEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
-  ArrowDown,
   ArrowLeft,
   ArrowRight,
-  ArrowUp,
   BellRing,
   Check,
   CircleCheck,
   CircleDot,
   Clock3,
   Cpu,
-  FlaskConical,
   HardDrive,
   ChevronDown,
   ChevronUp,
@@ -28,15 +26,13 @@ import {
   LineChart as LineChartIcon,
   MemoryStick,
   Plus,
-  Power,
   Route,
   Server as ServerIcon,
   Table as TableIcon,
   Trash2,
-  Users,
   X,
 } from "./icons";
-import { Avatar, EmptyState, StatStrip, Tabs, USERS } from "./App";
+import { Avatar, EmptyState, StatStrip, Tabs, usePeople } from "./App";
 import { IconSwap, Select, Skeleton, confetti, shake, toast, useLoading } from "./ui";
 
 // ───────────────────────── Model ─────────────────────────
@@ -52,26 +48,13 @@ export type MonServer = {
   cores: number;
   memGb: number;
   diskGb: number;
-  base: Record<Metric, number>;
-  seed: number;
+  metrics?: Sample;
+  lastSeenAt?: number;
   policyId: string;
   state: ServerState;
   downSince?: number;
   bootAt?: number;
 };
-type Cadence = "daily" | "weekly" | "monthly" | "custom";
-type Rotation = {
-  id: string;
-  name: string;
-  timezone: string;
-  participants: string[];
-  cadence: Cadence;
-  customDays: number;
-  startsAt: number;
-  atOnce: number;
-  restrict: { from: string; to: string } | null;
-};
-type Override = { id: string; userId: string; from: number; to: number };
 type Healthcheck = {
   id: string;
   name: string;
@@ -80,10 +63,9 @@ type Healthcheck = {
   token: string;
   createdAt: number;
   lastPingAt?: number;
-  auto: boolean;
   paused: boolean;
   policyId: string;
-  pings: { at: number; source: "Manual" | "Simulated" }[];
+  pings: { at: number; source: "Manual" | "External" }[];
 };
 type CheckStatus = "new" | "up" | "late" | "down" | "paused";
 type AlertRule = {
@@ -102,7 +84,7 @@ export type Incident = {
   key: string;
   serverId: string;
   policyId?: string;
-  kind: "offline" | "threshold" | "healthcheck";
+  kind: "offline" | "threshold" | "healthcheck" | "anomaly" | "deployment";
   title: string;
   detail: string;
   openedAt: number;
@@ -132,169 +114,10 @@ const STATE_LABEL: Record<ServerState, string> = {
 const OFFLINE_AFTER_S = 90;
 const MIN = 60000;
 const DAY = 86400000;
-const WEEK = 7 * DAY;
 // A Monday, so rotation weeks hand over on Mondays.
-const ROTATION_ANCHOR = new Date("2026-01-05T00:00:00").getTime();
 
 const LOCAL_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-const newToken = () => `hc_${Math.random().toString(36).slice(2, 10)}`;
-const seedState = (): MonState => {
-  const t = Date.now();
-  const check = (
-    id: string,
-    name: string,
-    periodMin: number,
-    graceMin: number,
-    lastPingAt: number,
-    auto: boolean,
-    policyId: string,
-  ): Healthcheck => ({
-    id,
-    name,
-    periodMin,
-    graceMin,
-    token: `hc_${id}${String(periodMin).padStart(5, "0")}`,
-    createdAt: lastPingAt - 3 * periodMin * MIN,
-    lastPingAt,
-    auto,
-    paused: false,
-    policyId,
-    pings: [0, 1, 2].map((back) => ({
-      at: lastPingAt - back * periodMin * MIN,
-      source: "Simulated" as const,
-    })),
-  });
-  const server = (
-    id: string,
-    name: string,
-    group: string,
-    cores: number,
-    memGb: number,
-    diskGb: number,
-    base: [number, number, number],
-    seed: number,
-    policyId = "p1",
-    os = "Ubuntu 24.04",
-  ): MonServer => ({
-    id,
-    name,
-    os,
-    arch: "linux/amd64",
-    agent: "1.4.2",
-    group,
-    cores,
-    memGb,
-    diskGb,
-    base: { cpu: base[0], memory: base[1], disk: base[2] },
-    seed,
-    policyId,
-    state: "online",
-  });
-  return {
-    servers: [
-      server("s1", "web-01", "Web", 4, 8, 80, [28, 52, 41], 11),
-      server("s2", "web-02", "Web", 4, 8, 80, [24, 49, 39], 23),
-      server("s3", "api-01", "API", 8, 16, 160, [46, 68, 55], 37),
-      server("s4", "core-db-01", "Database", 16, 64, 500, [38, 74, 71], 41),
-      server("s5", "core-db-02", "Database", 16, 64, 500, [21, 70, 69], 53),
-      { ...server("s6", "batch-01", "Jobs", 8, 32, 250, [72, 58, 88], 67, "p2"), agent: "1.3.9" },
-      {
-        ...server("s7", "batch-02", "Jobs", 8, 32, 250, [35, 44, 47], 71, "p2"),
-        state: "offline",
-        downSince: t - 4 * MIN,
-      },
-      { ...server("s8", "cache-01", "API", 4, 16, 40, [12, 81, 22], 83), state: "stale" },
-      server("s9", "sms-gw-01", "Messaging", 2, 4, 40, [18, 43, 33], 97, "p2", "Debian 12"),
-    ],
-    rules: [
-      { id: "r1", serverId: "all", metric: "disk", threshold: 85, minutes: 10, enabled: true },
-      { id: "r2", serverId: "all", metric: "memory", threshold: 92, minutes: 5, enabled: true },
-      { id: "r3", serverId: "s3", metric: "cpu", threshold: 90, minutes: 5, enabled: true },
-    ],
-    policies: [
-      {
-        id: "p1",
-        name: "Production",
-        steps: [
-          { id: "e1", afterMin: 0, channel: "In-app", target: "primary" },
-          { id: "e2", afterMin: 5, channel: "SMS", target: "primary" },
-          { id: "e3", afterMin: 15, channel: "Phone call", target: "secondary" },
-        ],
-      },
-      {
-        id: "p2",
-        name: "Background jobs",
-        steps: [
-          { id: "e4", afterMin: 0, channel: "In-app", target: "primary" },
-          { id: "e5", afterMin: 30, channel: "Email", target: "everyone" },
-        ],
-      },
-    ],
-    incidents: [
-      {
-        id: "INC-002",
-        key: "offline:s7",
-        serverId: "s7",
-        kind: "offline",
-        title: "batch-02 is offline",
-        detail: `No metrics received for more than ${OFFLINE_AFTER_S} seconds.`,
-        openedAt: t - 4 * MIN + OFFLINE_AFTER_S * 1000,
-        status: "open",
-        events: [],
-      },
-      {
-        id: "INC-001",
-        key: "threshold:r2:s8",
-        serverId: "s8",
-        kind: "threshold",
-        title: "cache-01 memory above 92%",
-        detail: "Memory stayed above 92% for 5 minutes.",
-        openedAt: t - 2 * 86400000 - 38 * MIN,
-        status: "resolved",
-        acknowledgedAt: t - 2 * 86400000 - 34 * MIN,
-        resolvedAt: t - 2 * 86400000,
-        events: [
-          { at: t - 2 * 86400000 - 34 * MIN, text: "Acknowledged by Sarah Chen" },
-          { at: t - 2 * 86400000, text: "Recovered: memory back under 92%" },
-        ],
-      },
-    ],
-    rotations: [
-      {
-        id: "o1",
-        name: "Primary support",
-        timezone: LOCAL_ZONE,
-        participants: ["u2", "u3", "u4", "u6"],
-        cadence: "weekly",
-        customDays: 3,
-        startsAt: ROTATION_ANCHOR + 9 * 3600000,
-        atOnce: 1,
-        restrict: null,
-      },
-    ],
-    checks: [
-      check("h1", "Nightly ledger backup", 1440, 60, t - 6 * 3600000, true, "p1"),
-      check("h2", "SMS queue drain", 5, 2, t - 2 * MIN, true, "p2"),
-      check("h3", "Month-end statements", 43200, 720, t - 12 * DAY, false, "p2"),
-      check("h4", "Interest accrual job", 60, 10, t - 95 * MIN, false, "p1"),
-    ],
-  };
-};
-
-// ───────────────────────── Simulated metrics ─────────────────────────
 const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
-const hash = (seed: number, n: number) => {
-  const x = Math.sin(seed * 127.1 + n * 311.7) * 43758.5453;
-  return x - Math.floor(x);
-};
-// Value noise in 0..1 that changes smoothly every `cell` minutes.
-const noise = (seed: number, minute: number, cell: number) => {
-  const p = minute / cell;
-  const i = Math.floor(p);
-  const f = p - i;
-  const s = f * f * (3 - 2 * f);
-  return hash(seed, i) * (1 - s) + hash(seed, i + 1) * s;
-};
 type Sample = {
   cpuUser: number;
   cpuSys: number;
@@ -310,37 +133,6 @@ type Sample = {
   up: number;
   disk: number;
 };
-function sample(server: MonServer, minute: number): Sample {
-  const { seed, base } = server;
-  const day = 0.5 + 0.5 * Math.sin(((minute % 1440) / 1440) * Math.PI * 2 - 2.2 + seed);
-  const cpuAt = (cell: number) =>
-    clamp(base.cpu + 16 * (day - 0.5) + 22 * (noise(seed, minute, cell) - 0.5), 1, 99);
-  const cpu = clamp(cpuAt(6) + 8 * (hash(seed + 5, minute) - 0.5), 1, 99);
-  const memory = clamp(
-    base.memory + 5 * (day - 0.5) + 6 * (noise(seed + 1, minute, 180) - 0.5),
-    3,
-    99,
-  );
-  const disk = clamp(base.disk + 3 * (noise(seed + 2, minute, 2880) - 0.5), 1, 99.5);
-  const io = noise(seed + 3, minute, 9) ** 3;
-  const net = 4 + 38 * day + 22 * noise(seed + 4, minute, 11);
-  return {
-    cpu,
-    cpuUser: cpu * 0.74,
-    cpuSys: cpu * 0.26,
-    memory,
-    memGb: (memory / 100) * server.memGb,
-    load1: (cpu / 100) * server.cores * 1.08,
-    load5: (cpuAt(25) / 100) * server.cores * 1.04,
-    load15: (cpuAt(70) / 100) * server.cores,
-    read: 1 + 46 * io,
-    write: 0.6 + 28 * noise(seed + 6, minute, 13) ** 2,
-    down: net,
-    up: net * (0.28 + 0.2 * noise(seed + 7, minute, 30)),
-    disk,
-  };
-}
-
 type RangeId = "1h" | "6h" | "24h" | "7d";
 const RANGES: Record<RangeId, { points: number; step: number }> = {
   "1h": { points: 60, step: 1 },
@@ -348,26 +140,14 @@ const RANGES: Record<RangeId, { points: number; step: number }> = {
   "24h": { points: 96, step: 15 },
   "7d": { points: 84, step: 120 },
 };
-// The last minute the server reported, as minutes since the epoch.
-const lastMinute = (server: MonServer, now: number) =>
-  Math.floor((server.state === "offline" && server.downSince ? server.downSince : now) / MIN);
-const latest = (server: MonServer, now: number) => sample(server, lastMinute(server, now));
-const lastSeenMs = (server: MonServer, now: number) =>
-  server.state === "offline" && server.downSince
-    ? now - server.downSince
-    : server.state === "stale"
-      ? 70000 + (now % 15000)
-      : now % 30000;
-
-const ruleApplies = (rule: AlertRule, server: MonServer) =>
-  rule.enabled && (rule.serverId === "all" || rule.serverId === server.id);
-function ruleFiring(rule: AlertRule, server: MonServer, now: number) {
-  if (!ruleApplies(rule, server) || server.state === "offline") return false;
-  const end = Math.floor(now / MIN);
-  for (let k = 0; k < rule.minutes; k++)
-    if (sample(server, end - k)[rule.metric] <= rule.threshold) return false;
-  return true;
-}
+const NO_METRICS: Sample = {
+  cpu: 0, cpuUser: 0, cpuSys: 0, memory: 0, memGb: 0, disk: 0,
+  load1: 0, load5: 0, load15: 0, read: 0, write: 0, down: 0, up: 0,
+};
+const latest = (server: MonServer, _now: number) => server.metrics ?? NO_METRICS;
+const lastSeen = (server: MonServer, now: number) => server.lastSeenAt ? `${ago(now - server.lastSeenAt)} ago` : "Never";
+const ruleFiring = (rule: AlertRule, server: MonServer, incidents: Incident[]) =>
+  rule.enabled && incidents.some(incident => incident.key === `threshold:${rule.id}:${server.id}` && incident.status !== "resolved");
 
 // ───────────────────────── Formatting ─────────────────────────
 const ago = (ms: number) => {
@@ -391,110 +171,14 @@ const dateTime = (ms: number) =>
     hour: "2-digit",
     minute: "2-digit",
   });
-const userName = (id?: string) => USERS.find((user) => user.id === id)?.name ?? "No one";
-
-const toMinutes = (clockText: string) => {
-  const [hours, minutes] = clockText.split(":").map(Number);
-  return (hours || 0) * 60 + (minutes || 0);
+const useUserName = () => {
+  const people = usePeople();
+  return (id?: string) => people.find(user => user.id === id)?.name ?? "No one";
 };
-// Minutes past midnight at `at`, read in the rotation's own time zone.
-const zoneFormats = new Map<string, Intl.DateTimeFormat>();
-const zoneMinutes = (at: number, timeZone: string) => {
-  try {
-    let format = zoneFormats.get(timeZone);
-    if (!format) {
-      format = new Intl.DateTimeFormat("en-GB", {
-        timeZone,
-        hour: "2-digit",
-        minute: "2-digit",
-        hour12: false,
-      });
-      zoneFormats.set(timeZone, format);
-    }
-    const text = format.format(at);
-    return toMinutes(text) % 1440;
-  } catch {
-    const date = new Date(at);
-    return date.getHours() * 60 + date.getMinutes();
-  }
-};
-function rotationActive(rotation: Rotation, at: number) {
-  if (at < rotation.startsAt || !rotation.participants.length) return false;
-  if (!rotation.restrict) return true;
-  const minute = zoneMinutes(at, rotation.timezone);
-  const from = toMinutes(rotation.restrict.from);
-  const to = toMinutes(rotation.restrict.to);
-  if (from === to) return true;
-  return from < to ? minute >= from && minute < to : minute >= from || minute < to;
-}
-const cadenceDays = (rotation: Rotation) =>
-  rotation.cadence === "daily" ? 1 : rotation.cadence === "weekly" ? 7 : Math.max(1, rotation.customDays);
-const monthsAfter = (startsAt: number, months: number) => {
-  const date = new Date(startsAt);
-  date.setMonth(date.getMonth() + months);
-  return date.getTime();
-};
-function shiftIndex(rotation: Rotation, at: number) {
-  if (at <= rotation.startsAt) return 0;
-  if (rotation.cadence !== "monthly")
-    return Math.floor((at - rotation.startsAt) / (cadenceDays(rotation) * DAY));
-  const start = new Date(rotation.startsAt);
-  const date = new Date(at);
-  let months =
-    (date.getFullYear() - start.getFullYear()) * 12 + date.getMonth() - start.getMonth();
-  if (monthsAfter(rotation.startsAt, months) > at) months--;
-  return Math.max(0, months);
-}
-const nextHandoff = (rotation: Rotation, at: number) =>
-  at < rotation.startsAt
-    ? rotation.startsAt
-    : rotation.cadence === "monthly"
-      ? monthsAfter(rotation.startsAt, shiftIndex(rotation, at) + 1)
-      : rotation.startsAt + (shiftIndex(rotation, at) + 1) * cadenceDays(rotation) * DAY;
-function peopleOn(rotation: Rotation, at: number) {
-  const count = rotation.participants.length;
-  if (!count) return [];
-  const index = shiftIndex(rotation, at);
-  return Array.from(
-    { length: Math.min(Math.max(1, rotation.atOnce), count) },
-    (_, offset) => rotation.participants[(index + offset) % count],
-  );
-}
-function onCallAt(rotations: Rotation[], at: number, overrides: Override[] = []) {
-  const base = rotationDuty(rotations, at);
-  const cover = overrides.find((item) => at >= item.from && at < item.to);
-  if (!cover) return base;
-  return {
-    primary: cover.userId as string | undefined,
-    secondary: base.primary && base.primary !== cover.userId ? base.primary : base.secondary,
-  };
-}
-function rotationDuty(rotations: Rotation[], at: number) {
-  const active = rotations.filter((rotation) => rotationActive(rotation, at));
-  const people: string[] = [];
-  for (const rotation of active)
-    for (const id of peopleOn(rotation, at)) if (!people.includes(id)) people.push(id);
-  let secondary: string | undefined = people[1];
-  const first = active[0];
-  if (!secondary && first && first.participants.length > 1)
-    secondary = first.participants[(shiftIndex(first, at) + 1) % first.participants.length];
-  return { primary: people[0] as string | undefined, secondary };
-}
 const targetLabel = (target: string) =>
-  target === "primary"
-    ? "Primary on-call"
-    : target === "secondary"
-      ? "Secondary on-call"
-      : target === "everyone"
-        ? "Everyone in the rotations"
-        : userName(target);
-function targetPeople(target: string, rotations: Rotation[], at: number, overrides: Override[] = []) {
-  const duty = onCallAt(rotations, at, overrides);
-  if (target === "primary") return userName(duty.primary);
-  if (target === "secondary") return userName(duty.secondary);
-  if (target === "everyone") return "everyone in the rotations";
-  return userName(target);
-}
+  target === "primary" ? "Primary on-call"
+    : target === "secondary" ? "Secondary on-call"
+      : "Everyone in the rotations";
 
 // ───────────────────────── Healthchecks ─────────────────────────
 function checkStatus(check: Healthcheck, now: number): CheckStatus {
@@ -519,179 +203,40 @@ const periodText = (minutes: number) =>
       : `${minutes} min`;
 
 // ───────────────────────── Store ─────────────────────────
-const STORE_KEY = "issudesk-monitoring";
-export function useMonitoring(onNotify: (title: string, body: string) => void) {
-  const [state, setState] = useState<MonState>(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem(STORE_KEY) ?? "null");
-      return saved?.servers ? { ...seedState(), ...saved } : seedState();
-    } catch {
-      return seedState();
-    }
-  });
-  useEffect(() => localStorage.setItem(STORE_KEY, JSON.stringify(state)), [state]);
-  const [now, setNow] = useState(() => Date.now());
+const EMPTY_MONITORING: MonState = { servers: [], rules: [], checks: [], policies: [], rotations: [], overrides: [], incidents: [] };
+const editableTables = ["servers", "rules", "checks", "policies", "rotations", "overrides", "incidents"] as const;
+
+export function useMonitoring(enabled: boolean) {
+  const state: MonState = useQuery(api.monitoring.overview, enabled ? {} : "skip") ?? EMPTY_MONITORING;
+  const save = useMutation(api.monitoring.change);
+  const ping = useMutation(api.monitoring.manualPing);
+  const [now, setNow] = useState(Date.now);
   useEffect(() => {
+    if (!enabled) return;
     const timer = window.setInterval(() => setNow(Date.now()), 15000);
     return () => window.clearInterval(timer);
-  }, []);
-  const notify = useRef(onNotify);
-  notify.current = onNotify;
-
-  // Open an incident for each alert rule that starts firing, and close it when
-  // the metric recovers. Offline incidents are opened by setServerState.
-  const pendingKeys = useRef(new Set<string>());
-  useEffect(() => {
-    const opened: Incident[] = [];
-    const recovered: string[] = [];
-    let count = state.incidents.length;
-    for (const server of state.servers)
-      for (const rule of state.rules) {
-        const key = `threshold:${rule.id}:${server.id}`;
-        const active = state.incidents.find((item) => item.key === key && item.status !== "resolved");
-        const firing = ruleFiring(rule, server, now);
-        if (active) pendingKeys.current.delete(key);
-        if (firing && !active && !pendingKeys.current.has(key)) {
-          pendingKeys.current.add(key);
-          opened.push({
-            id: `INC-${String(++count).padStart(3, "0")}`,
-            key,
-            serverId: server.id,
-            kind: "threshold",
-            title: `${server.name} ${METRIC_LABEL[rule.metric].toLowerCase()} above ${rule.threshold}%`,
-            detail: `${METRIC_LABEL[rule.metric]} stayed above ${rule.threshold}% for ${rule.minutes} minutes.`,
-            openedAt: now,
-            status: "open",
-            events: [],
-          });
-        } else if (!firing && active) recovered.push(active.id);
-      }
-    const pinged: string[] = [];
-    for (const check of state.checks) {
-      const due =
-        check.auto &&
-        !check.paused &&
-        now - (check.lastPingAt ?? check.createdAt) >= check.periodMin * MIN;
-      if (due) pinged.push(check.id);
-      const key = `check:${check.id}`;
-      const active = state.incidents.find((item) => item.key === key && item.status !== "resolved");
-      const down = !due && checkStatus(check, now) === "down";
-      if (active) pendingKeys.current.delete(key);
-      if (down && !active && !pendingKeys.current.has(key)) {
-        pendingKeys.current.add(key);
-        opened.push({
-          id: `INC-${String(++count).padStart(3, "0")}`,
-          key,
-          serverId: "",
-          policyId: check.policyId,
-          kind: "healthcheck",
-          title: `${check.name} missed its check-in`,
-          detail: `No ping within ${periodText(check.periodMin)} plus ${periodText(check.graceMin)} of grace.`,
-          openedAt: now,
-          status: "open",
-          events: [],
-        });
-      } else if (!down && active) recovered.push(active.id);
-    }
-    if (!opened.length && !recovered.length && !pinged.length) return;
-    for (const incident of opened) notify.current(`Alert opened · ${incident.title}`, incident.detail);
-    setState((current) => ({
-      ...current,
-      checks: current.checks.map((check) =>
-        pinged.includes(check.id)
-          ? {
-              ...check,
-              lastPingAt: now,
-              pings: [{ at: now, source: "Simulated" as const }, ...check.pings].slice(0, 30),
-            }
-          : check,
-      ),
-      incidents: [
-        ...opened,
-        ...current.incidents.map((item) =>
-          recovered.includes(item.id)
-            ? {
-                ...item,
-                status: "resolved" as const,
-                resolvedAt: now,
-                events: [
-                  ...item.events,
-                  {
-                    at: now,
-                    text:
-                      item.kind === "healthcheck"
-                        ? "Recovered: a ping arrived"
-                        : "Recovered: back under the threshold",
-                  },
-                ],
-              }
-            : item,
-        ),
-      ],
-    }));
-  }, [now, state.rules, state.servers, state.incidents, state.checks]);
-
-  const patch = (change: (current: MonState) => MonState) => setState(change);
-  const setServerState = (id: string, next: ServerState) => {
-    const at = Date.now();
-    const server = state.servers.find((item) => item.id === id);
-    if (!server || server.state === next) return;
-    if (next === "offline")
-      notify.current(
-        `Outage opened · ${server.name} is offline`,
-        `No metrics for ${OFFLINE_AFTER_S} seconds. The escalation policy has paged on-call.`,
-      );
-    patch((current) => {
-      const key = `offline:${id}`;
-      let incidents = current.incidents;
-      if (next === "offline")
-        incidents = [
-          {
-            id: `INC-${String(incidents.length + 1).padStart(3, "0")}`,
-            key,
-            serverId: id,
-            kind: "offline",
-            title: `${server.name} is offline`,
-            detail: `No metrics received for more than ${OFFLINE_AFTER_S} seconds.`,
-            openedAt: at,
-            status: "open",
-            events: [],
-          },
-          ...incidents,
-        ];
-      else
-        incidents = incidents.map((item) =>
-          item.key === key && item.status !== "resolved"
-            ? {
-                ...item,
-                status: "resolved" as const,
-                resolvedAt: at,
-                events: [...item.events, { at, text: "Recovered: metrics are arriving again" }],
-              }
-            : item,
-        );
-      return {
-        ...current,
-        incidents,
-        servers: current.servers.map((item) =>
-          item.id === id
-            ? {
-                ...item,
-                state: next,
-                downSince: next === "offline" ? at - OFFLINE_AFTER_S * 1000 : undefined,
-              }
-            : item,
-        ),
-      };
+  }, [enabled]);
+  const patch = (update: (current: MonState) => MonState) => {
+    const updated = update(state);
+    const edits = editableTables.flatMap(table => {
+      const before = new Map((state[table] ?? []).map(item => [item.id, item]));
+      const after = new Map((updated[table] ?? []).map(item => [item.id, item]));
+      return [...new Set([...before.keys(), ...after.keys()])].flatMap(id => {
+        const previous = before.get(id);
+        const next = after.get(id);
+        if (previous === next) return [];
+        const fields = diff(previous ?? {}, next ?? {}, ["id", "events", "pings", "createdAt", "token", "lastPingAt", "acknowledgedAt", "resolvedAt"]);
+        return !next || Object.keys(fields.after).length ? [{ table, id, ...fields, remove: !next }] : [];
+      });
     });
+    if (edits.length) runTask(save({ edits }));
   };
   const updateIncident = (id: string, change: (incident: Incident) => Incident) =>
-    patch((current) => ({
-      ...current,
-      incidents: current.incidents.map((item) => (item.id === id ? change(item) : item)),
-    }));
-  const openIncidents = state.incidents.filter((item) => item.status !== "resolved");
-  return { state, now, patch, setServerState, updateIncident, openIncidents };
+    patch(current => ({ ...current, incidents: current.incidents.map(item => item.id === id ? change(item) : item) }));
+  return {
+    state, now, patch, updateIncident, ping,
+    openIncidents: state.incidents.filter(item => item.status !== "resolved"),
+  };
 }
 export type Monitoring = ReturnType<typeof useMonitoring>;
 
@@ -715,14 +260,6 @@ function Meter({ value, muted }: { value: number; muted?: boolean }) {
     </span>
   );
 }
-function DemoNote() {
-  return (
-    <span className="demo-note" title="No agent is installed. These metrics are generated in your browser.">
-      <FlaskConical size={13} /> Simulated metrics
-    </span>
-  );
-}
-
 // ───────────────────────── Line chart ─────────────────────────
 type ChartSeries = { name: string; values: (number | null)[] };
 const niceMax = (value: number) => {
@@ -938,7 +475,7 @@ export function ServersPage({
       (tab === "All" || STATE_LABEL[server.state] === tab) &&
       `${server.name} ${server.group} ${server.os}`.toLowerCase().includes(query.toLowerCase()),
   );
-  const reporting = state.servers.filter((server) => server.state !== "offline");
+  const reporting = state.servers.filter((server) => server.metrics && server.state === "online");
   const average = (metric: Metric) =>
     reporting.length
       ? Math.round(
@@ -946,7 +483,7 @@ export function ServersPage({
         )
       : 0;
   const firingFor = (server: MonServer) =>
-    state.rules.filter((rule) => ruleFiring(rule, server, now)).length;
+    state.rules.filter((rule) => ruleFiring(rule, server, state.incidents)).length;
   return (
     <div className="page servers-page">
       <div className="tabbar">
@@ -961,7 +498,6 @@ export function ServersPage({
           }))}
         />
         <div className="tabbar-actions">
-          <DemoNote />
           {canEdit && (
             <button className="button" onClick={() => setAdding(true)}>
               <Plus size={15} /> Add server
@@ -1052,7 +588,7 @@ export function ServersPage({
                   <td>
                     <Meter value={value.disk} muted={offline} />
                   </td>
-                  <td className="muted-cell">{ago(lastSeenMs(server, now))} ago</td>
+                  <td className="muted-cell">{lastSeen(server, now)}</td>
                   <td className="muted-cell">
                     {state.policies.find((policy) => policy.id === server.policyId)?.name ?? "None"}
                   </td>
@@ -1110,23 +646,16 @@ function AddServerModal({
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (!name.trim()) return;
-    const seed = Math.floor(Math.random() * 900) + 100;
     onAdd({
       id: crypto.randomUUID(),
       name: name.trim().toLowerCase().replace(/\s+/g, "-"),
       os,
-      arch: os.startsWith("Windows") ? "windows/amd64" : os.startsWith("macOS") ? "darwin/arm64" : "linux/amd64",
-      agent: "1.4.2",
+      arch: "Unknown",
+      agent: "Unregistered",
       group: group.trim() || "Ungrouped",
-      cores: 4,
-      memGb: 8,
-      diskGb: 80,
-      base: {
-        cpu: 15 + Math.round(hash(seed, 1) * 40),
-        memory: 35 + Math.round(hash(seed, 2) * 40),
-        disk: 20 + Math.round(hash(seed, 3) * 50),
-      },
-      seed,
+      cores: 0,
+      memGb: 0,
+      diskGb: 0,
       policyId,
       state: "online",
     });
@@ -1168,6 +697,7 @@ function AddServerModal({
         <label>
           Escalation policy
           <Select value={policyId} onChange={(event) => setPolicyId(event.target.value)}>
+            <option value="">None</option>
             {policies.map((policy) => (
               <option value={policy.id} key={policy.id}>
                 {policy.name}
@@ -1176,8 +706,7 @@ function AddServerModal({
           </Select>
         </label>
         <p className="modal-note">
-          <FlaskConical size={14} /> This adds a demo host. No agent is installed, so its metrics are
-          simulated in the browser.
+          The server starts reporting after its agent sends a metric sample.
         </p>
         <footer>
           <button type="button" className="button" onClick={onClose}>
@@ -1203,7 +732,7 @@ function ServerDetail({
   onBack: () => void;
   onOpenIncidents: () => void;
 }) {
-  const { state, now, patch, setServerState } = monitoring;
+  const { state, now, patch } = monitoring;
   const [range, setRange] = useState<RangeId>("1h");
   const loadingCharts = useLoading(`${server.id}-${range}`);
   const [view, setView] = useState<"charts" | "table">("charts");
@@ -1213,19 +742,17 @@ function ServerDetail({
   const [scope, setScope] = useState<"this" | "all">("this");
   const [infoOpen, setInfoOpen] = useState(true);
   const offline = server.state === "offline";
+  const hours = { "1h": 1, "6h": 6, "24h": 24, "7d": 168 } as const;
+  const samples = useQuery(api.monitoring.samples, { serverId: server.id, hours: hours[range] });
   const data = useMemo(() => {
     const { points, step } = RANGES[range];
-    const end = Math.floor(now / MIN / step) * step;
-    const cutoff = offline && server.downSince ? server.downSince / MIN : Infinity;
-    const times: number[] = [];
-    const rows: (Sample | null)[] = [];
-    for (let index = 0; index < points; index++) {
-      const minute = end - (points - 1 - index) * step;
-      times.push(minute * MIN);
-      rows.push(minute > cutoff ? null : sample(server, minute));
-    }
-    return { times, rows };
-  }, [range, now, server, offline]);
+    const size = step * MIN;
+    const end = Math.floor(now / size) * size;
+    const bins = new Map<number, Sample>();
+    for (const sample of samples ?? []) bins.set(Math.floor(sample.at / size) * size, sample.metrics);
+    const times = Array.from({ length: points }, (_, index) => end - (points - 1 - index) * size);
+    return { times, rows: times.map(time => bins.get(time) ?? null) };
+  }, [range, now, samples]);
   const column = (pick: (row: Sample) => number) => data.rows.map((row) => (row ? pick(row) : null));
   const current = latest(server, now);
   const incident = state.incidents.find(
@@ -1262,7 +789,6 @@ function ServerDetail({
           <StateBadge state={server.state} />
         </div>
         <div className="tabbar-actions">
-          <DemoNote />
           <div className="segmented-tabs" role="group" aria-label="Time range">
             {(Object.keys(RANGES) as RangeId[]).map((id) => (
               <button
@@ -1293,15 +819,6 @@ function ServerDetail({
               <TableIcon size={15} />
             </button>
           </div>
-          {canEdit && (
-            <button
-              className="button"
-              onClick={() => setServerState(server.id, offline ? "online" : "offline")}
-              title="Demo control: there is no real host behind this server"
-            >
-              <Power size={15} /> {offline ? "Bring back online" : "Simulate outage"}
-            </button>
-          )}
           {canEdit && (
             <button
               className="icon-button bordered danger"
@@ -1343,31 +860,32 @@ function ServerDetail({
         items={[
           {
             label: "CPU",
-            value: `${Math.round(current.cpu)}%`,
+            value: server.metrics ? `${Math.round(current.cpu)}%` : "No sample",
             hint: `${server.cores} cores · load ${current.load1.toFixed(2)}`,
           },
           {
             label: "Memory",
-            value: `${Math.round(current.memory)}%`,
+            value: server.metrics ? `${Math.round(current.memory)}%` : "No sample",
             hint: `${current.memGb.toFixed(1)} of ${server.memGb} GB`,
           },
           {
             label: "Disk",
-            value: `${Math.round(current.disk)}%`,
+            value: server.metrics ? `${Math.round(current.disk)}%` : "No sample",
             hint: `${Math.round((current.disk / 100) * server.diskGb)} of ${server.diskGb} GB`,
           },
           {
             label: "Last seen",
-            value: `${ago(lastSeenMs(server, now))} ago`,
-            hint: offline ? "Values above are the last ones received" : "Reports every 30 seconds",
+            value: `${lastSeen(server, now)}`,
+            hint: server.lastSeenAt ? "Last agent sample" : "Waiting for agent metrics",
             tone: offline ? "tone-red" : "",
           },
         ]}
       />
       <div className="host-meta">
+        <span>Server ID <code>{server.id}</code></span>
         <span>{server.arch}</span>
         <span>agent v{server.agent}</span>
-        <span>last seen {ago(lastSeenMs(server, now))} ago</span>
+        <span>last seen {lastSeen(server, now)}</span>
         <span>goes offline after {OFFLINE_AFTER_S} s without data</span>
         <label className="select-control">
           <Route size={14} />
@@ -1384,6 +902,7 @@ function ServerDetail({
               }))
             }
           >
+            <option value="">None</option>
             {state.policies.map((policy) => (
               <option value={policy.id} key={policy.id}>
                 {policy.name}
@@ -1401,11 +920,11 @@ function ServerDetail({
           <dl>
             {[
               ["System", server.os],
-              ["Processor", `Virtual CPU (${server.arch.split("/")[1] ?? "x86-64"})`],
-              ["CPU cores", String(server.cores)],
-              ["Total memory", `${server.memGb} GB`],
-              ["Total disk", `${server.diskGb} GB`],
-              ["Boot time", dateTime(server.bootAt ?? ROTATION_ANCHOR + server.seed * DAY)],
+              ["Processor", `${server.arch}`],
+              ["CPU cores", server.cores ? String(server.cores) : "Unknown"],
+              ["Total memory", server.memGb ? `${server.memGb} GB` : "Unknown"],
+              ["Total disk", server.diskGb ? `${server.diskGb} GB` : "Unknown"],
+              ["Boot time", (server.bootAt ? dateTime(server.bootAt) : "Unknown")],
               ["Group", server.group],
             ].map(([label, value]) => (
               <div key={label}>
@@ -1608,7 +1127,7 @@ function ServerDetail({
           </thead>
           <tbody>
             {rules.map((rule, index) => {
-              const firing = ruleFiring(rule, server, now);
+              const firing = ruleFiring(rule, server, state.incidents);
               return (
                 <tr key={rule.id}>
                   <td className="col-num">{index + 1}</td>
@@ -1682,7 +1201,7 @@ export function IncidentsPage({
   canEdit: boolean;
   query: string;
   currentUserName: string;
-  onCreateTicket: (incident: Incident, assigneeId?: string) => string;
+  onCreateTicket: (incident: Incident, assigneeId?: string) => Promise<string>;
   onOpenTicket: (ticketId: string) => void;
 }) {
   const { state, now, updateIncident, openIncidents } = monitoring;
@@ -1695,24 +1214,8 @@ export function IncidentsPage({
         `${item.id} ${item.title}`.toLowerCase().includes(query.toLowerCase()),
     )
     .sort((a, b) => b.openedAt - a.openedAt);
-  const timeline = (incident: Incident) => {
-    const server = state.servers.find((item) => item.id === incident.serverId);
-    const policy = state.policies.find(
-      (item) => item.id === (incident.policyId ?? server?.policyId),
-    );
-    const stop = incident.acknowledgedAt ?? incident.resolvedAt;
-    const rows: { at: number; text: string; pending?: boolean }[] = [
-      { at: incident.openedAt, text: incident.kind === "threshold" ? "Alert opened" : "Outage opened" },
-    ];
-    for (const step of policy?.steps ?? []) {
-      const at = incident.openedAt + step.afterMin * MIN;
-      const who = targetPeople(step.target, state.rotations, incident.openedAt, state.overrides);
-      if (stop !== undefined && at > stop) continue;
-      if (at <= now) rows.push({ at, text: `Paged ${who} · ${step.channel}` });
-      else rows.push({ at, text: `Will page ${who} · ${step.channel}`, pending: true });
-    }
-    return [...rows, ...incident.events].sort((a, b) => a.at - b.at);
-  };
+  const timeline = (incident: Incident) =>
+    [...incident.events].sort((first, second) => first.at - second.at);
   return (
     <div className="page incidents-page">
       <div className="tabbar">
@@ -1788,7 +1291,7 @@ export function IncidentsPage({
               </p>
               <ol className="incident-timeline">
                 {timeline(incident).map((row, index) => (
-                  <li key={index} className={"pending" in row && row.pending ? "pending" : ""}>
+                  <li key={index} >
                     <time>{dateTime(row.at)}</time>
                     <span>{row.text}</span>
                   </li>
@@ -1843,15 +1346,10 @@ export function IncidentsPage({
                     <button
                       className="button"
                       onClick={() => {
-                        const ticketId = onCreateTicket(
+                        runTask(onCreateTicket(
                           incident,
-                          onCallAt(state.rotations, incident.openedAt, state.overrides).primary,
-                        );
-                        updateIncident(incident.id, (item) => ({
-                          ...item,
-                          ticketId,
-                          events: [...item.events, { at: Date.now(), text: `Ticket ${ticketId} created` }],
-                        }));
+                          onCallAt(state.rotations, now, state.overrides).primary,
+                        ).then(id => toast(`${id} created`)));
                       }}
                     >
                       <Plus size={15} /> Create ticket
@@ -1906,12 +1404,7 @@ export function HealthchecksPage({
       ...current,
       checks: current.checks.map((check) => (check.id === id ? change(check) : check)),
     }));
-  const ping = (id: string) =>
-    editCheck(id, (check) => ({
-      ...check,
-      lastPingAt: Date.now(),
-      pings: [{ at: Date.now(), source: "Manual" as const }, ...check.pings].slice(0, 30),
-    }));
+  const ping = (id: string) => runTask(monitoring.ping({ id }).then(() => toast("Ping recorded")));
   const nextDue = (check: Healthcheck) =>
     check.paused ? null : (check.lastPingAt ?? check.createdAt) + check.periodMin * MIN;
   const dueText = (check: Healthcheck) => {
@@ -1935,21 +1428,10 @@ export function HealthchecksPage({
           </div>
           {canEdit && (
             <div className="tabbar-actions">
-              <button className="button" onClick={() => {
-                  ping(open.id);
-                  toast("Ping recorded");
-                }}
+              <button className="button" onClick={() => ping(open.id)}
                 disabled={open.paused}
               >
                 <HeartPulse size={15} /> Record a ping
-              </button>
-              <button
-                className={`button ${open.auto ? "is-active" : ""}`}
-                aria-pressed={open.auto}
-                title="While on, this app records a ping each period, as a healthy job would"
-                onClick={() => editCheck(open.id, (check) => ({ ...check, auto: !check.auto }))}
-              >
-                <FlaskConical size={15} /> {open.auto ? "Simulating pings" : "Simulate pings"}
               </button>
               <button
                 className="button"
@@ -2004,9 +1486,7 @@ export function HealthchecksPage({
           ]}
         />
         <p className="timeline-hint">
-          <FlaskConical size={13} /> This app has no server to receive pings, so the token{" "}
-          <code>{open.token}</code> is for reference only. Use “Record a ping” to check in by hand, or
-          “Simulate pings” to have the app check in on schedule while it is open.
+          POST to <code>{import.meta.env.VITE_CONVEX_SITE_URL}/ping/{open.token}</code> with the healthcheck integration key.
         </p>
         <div className="table-wrap">
           <table className="data-table">
@@ -2125,7 +1605,6 @@ export function HealthchecksPage({
                   <button className="kb-title" onClick={() => setOpenId(check.id)}>
                     {check.name}
                   </button>
-                  {check.auto && <span className="cell-sub">Simulated</span>}
                 </td>
                 <td>
                   <CheckBadge status={checkStatus(check, now)} />
@@ -2196,7 +1675,6 @@ function AddCheckModal({
   const [unit, setUnit] = useState(1440);
   const [grace, setGrace] = useState(30);
   const [policyId, setPolicyId] = useState(policies[0]?.id ?? "");
-  const [auto, setAuto] = useState(false);
   return (
     <div className="modal-backdrop">
       <form
@@ -2209,9 +1687,8 @@ function AddCheckModal({
             name: name.trim(),
             periodMin: clamp(every, 1, 365) * unit,
             graceMin: clamp(grace, 1, 1440),
-            token: newToken(),
+            token: "",
             createdAt: Date.now(),
-            auto,
             paused: false,
             policyId,
             pings: [],
@@ -2271,7 +1748,8 @@ function AddCheckModal({
           <label>
             Escalation policy
             <Select value={policyId} onChange={(event) => setPolicyId(event.target.value)}>
-              {policies.map((policy) => (
+              <option value="">None</option>
+            {policies.map((policy) => (
                 <option value={policy.id} key={policy.id}>
                   {policy.name}
                 </option>
@@ -2279,10 +1757,6 @@ function AddCheckModal({
             </Select>
           </label>
         </div>
-        <label className="check-line">
-          <input type="checkbox" checked={auto} onChange={(event) => setAuto(event.target.checked)} />
-          Simulate pings on schedule while the app is open
-        </label>
         <footer>
           <button type="button" className="button" onClick={onClose}>
             Cancel
@@ -2406,6 +1880,8 @@ function Timeline({
   coverage?: { parts: Span[]; share: number };
   compact?: boolean;
 }) {
+  const userName = useUserName();
+  const people = usePeople();
   const total = win.end - win.start;
   const place = (from: number, to: number) => ({
     left: `${((from - win.start) / total) * 100}%`,
@@ -2468,7 +1944,7 @@ function Timeline({
                   title={`${names.join(", ")} · ${dateTime(bar.from)} to ${dateTime(bar.to)}`}
                 >
                   {bar.people.map((id) => {
-                    const user = USERS.find((item) => item.id === id);
+                    const user = people.find((item) => item.id === id);
                     return user ? <Avatar key={id} user={user} size="sm" /> : null;
                   })}
                   <span>{names.map((name) => name.split(" ")[0]).join(", ")}</span>
@@ -2620,6 +2096,7 @@ function OverrideModal({
 }
 
 export function OnCallPage({ monitoring, canEdit }: { monitoring: Monitoring; canEdit: boolean }) {
+  const userName = useUserName();
   const { state, now, patch } = monitoring;
   const [editing, setEditing] = useState<Rotation | "new" | null>(null);
   const [view, setView] = useState<ViewId>("fortnight");
@@ -2645,7 +2122,7 @@ export function OnCallPage({ monitoring, canEdit }: { monitoring: Monitoring; ca
   );
   const activeOverride = overrides.some((item) => now >= item.from && now < item.to);
   const duty = onCallAt(state.rotations, now, overrides);
-  const agents = USERS.filter((user) => user.role !== "Reporter");
+  const agents = usePeople().filter((user) => user.role !== "Reporter" && user.status === "Active");
   const day = (ms: number) =>
     new Date(ms).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
   const handoffs = state.rotations
@@ -2909,6 +2386,7 @@ function RotationModal({
   onClose: () => void;
   onSave: (rotation: Rotation) => void;
 }) {
+  const userName = useUserName();
   const pad = (value: number) => String(value).padStart(2, "0");
   const initial = new Date(rotation?.startsAt ?? Date.now());
   if (!rotation) initial.setHours(9, 0, 0, 0);

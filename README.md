@@ -1,6 +1,6 @@
 # IssuDesk — Support Ticketing System
 
-A modern support ticketing and operations workspace built with **React 19**, **TypeScript**, **Vite 8**, **Tailwind CSS v4**, and **Lucide Icons**. Designed for managing internal support requests across core banking and enterprise modules from intake to resolution.
+A modern support ticketing and operations workspace built with **React 19**, **TypeScript**, **Vite 8**, **Tailwind CSS v4**, **Hugeicons**, and **Convex**. Designed for managing internal support requests across core banking and enterprise modules from intake to resolution.
 
 ## Features
 
@@ -20,7 +20,8 @@ A modern support ticketing and operations workspace built with **React 19**, **T
 
 - **Frontend**: React 19, TypeScript 5.7
 - **Build & Tooling**: Vite 8, `@tailwindcss/vite` (Tailwind CSS v4), `oxfmt`
-- **Icons**: `lucide-react`
+- **Backend**: Convex database, functions, storage, scheduled jobs, and Convex Auth
+- **Icons**: Hugeicons
 
 ## Getting Started
 
@@ -29,15 +30,21 @@ A modern support ticketing and operations workspace built with **React 19**, **T
 - **Node.js** 22+
 - **npm** or **pnpm** 10+
 
-### Installation & Local Development
+### Local development
 
-```bash
-# Install dependencies
-npm install
+1. Run `pnpm install`.
+2. Run `pnpm dev:backend`. Choose a local deployment for local development or connect your Convex project. The CLI populates `VITE_CONVEX_URL` and `VITE_CONVEX_SITE_URL` in `.env.local`.
+3. With Convex running, run `pnpm exec auth --skip-git-check --web-server-url http://localhost:8443` to configure the auth signing keys and site URL.
+4. Open the Vite preview. Run `pnpm dev` if Vite is stopped. Create an account and sign in to initialize its workspace profile.
+5. From the deployment administrator’s terminal, run the command below to grant the first account the Owner role.
 
-# Start the development server (runs on http://localhost:8443)
-npm run dev
+```sh
+pnpm exec convex run users:bootstrapOwner '{"email":"your-work-email@example.com"}'
 ```
+
+The workspace opens with an empty database and two default chat channels. Newly created accounts start as Reporters. The Owner can grant Admin or Agent access from Members. Existing demo data in browser storage requires a separate import.
+
+See [Convex deployment and integrations](docs/convex-setup.md) for deployment settings, email configuration, and webhook payloads.
 
 ### Build & Preview
 
@@ -48,8 +55,11 @@ npm run build
 # Preview production build
 npm run preview
 
+# Type-check the browser and backend
+pnpm typecheck
+
 # Format code
-npm run format
+pnpm format
 ```
 
 ## Project Structure
@@ -60,6 +70,8 @@ npm run format
 ├── vite.config.ts      # Vite + Tailwind v4 configuration
 ├── tsconfig.json       # TypeScript configuration
 ├── public/             # Static public assets
+├── convex/             # Schema, authentication, workflows, HTTP routes, and jobs
+├── shared/             # Ticket defaults, permissions, and on-call schedules
 └── src/
     ├── main.tsx        # React entrypoint
     ├── App.tsx         # Application views, state, and components

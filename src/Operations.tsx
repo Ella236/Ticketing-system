@@ -1,17 +1,16 @@
+import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
+import { api } from "../convex/_generated/api";
+import { runTask } from "./backend";
 // Release management and banking operations monitoring.
-// There is no deployment pipeline or core-banking feed behind this app, so
-// deployments and anomalies are generated in the browser. Both pages say so.
 import { type IconType } from "./icons";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeftRight,
-  ArrowUpRight,
   BookOpenCheck,
   ChartColumn,
   CircleAlert,
   CircleCheck,
   CircleX,
-  FlaskConical,
   GitBranch,
   HandCoins,
   Landmark,
@@ -34,16 +33,14 @@ import {
   TriangleAlert,
   Undo2,
   X,
-  Zap,
 } from "./icons";
 import { Avatar, EmptyState, StatStrip, Tabs, type User } from "./App";
-import { Select, confetti, shake, toast } from "./ui";
+import { Select, shake, toast } from "./ui";
 
 // ───────────────────────── Shared ─────────────────────────
 const MIN = 60000;
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
-const STORE_KEY = "issudesk-operations";
 
 export type OpsTicketRequest = {
   source: "Banking monitor" | "Release";
@@ -66,29 +63,9 @@ const ago = (ms: number) => {
 };
 const dateTime = (ms: number) =>
   new Date(ms).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
-const money = (value: number) =>
-  value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const money = (value: number, currency = "KES") =>
+  new Intl.NumberFormat("en", { style: "currency", currency }).format(value);
 const duration = (sec: number) => (sec < 60 ? `${sec}s` : `${Math.floor(sec / 60)}m ${sec % 60}s`);
-
-// Small seeded generator so the starting data is the same on every first load.
-function mulberry(seed: number) {
-  let a = seed;
-  return () => {
-    a |= 0;
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-function SimNote({ text, title }: { text: string; title: string }) {
-  return (
-    <span className="demo-note" title={title}>
-      <FlaskConical size={13} /> {text}
-    </span>
-  );
-}
 
 function useEscape(onClose: () => void) {
   const latest = useRef(onClose);
@@ -149,6 +126,7 @@ type Anomaly = {
   reference: string;
   branch: string;
   amount?: number;
+  currency?: string;
   detail: string;
   status: AnomalyStatus;
   ownerId?: string;
@@ -502,46 +480,6 @@ const CHECKS: CheckDef[] = [
 ];
 const checkById = (id: string) => CHECKS.find((check) => check.id === id) ?? CHECKS[0];
 const areaOf = (id: Area) => AREAS.find((area) => area.id === id) ?? AREAS[0];
-const BRANCHES = ["Head Office", "Central Branch", "Northside Branch", "Riverside Branch", "Market Branch", "Mobile channel"];
-const SEVERITY_RANK: Record<Severity, number> = { Critical: 0, High: 1, Medium: 2 };
-
-function makeAnomaly(rand: () => number, number: number, at: number, checkId?: string): Anomaly {
-  const pool = CHECKS.flatMap((check) => Array<CheckDef>(check.weight).fill(check));
-  const check = checkId ? checkById(checkId) : pool[Math.floor(rand() * pool.length)];
-  const big = check.area === "Ledger" || check.area === "Reconciliation";
-  return {
-    id: `ANM-${number}`,
-    checkId: check.id,
-    at,
-    reference: `${check.prefix}-${String(Math.floor(100000 + rand() * 899999))}`,
-    branch: check.area === "Channels" ? "Mobile channel" : BRANCHES[Math.floor(rand() * (BRANCHES.length - 1))],
-    amount: check.hasAmount ? Math.round((big ? 40 + rand() * 9000 : 20 + rand() * 4200) * 100) / 100 : undefined,
-    detail: check.details[Math.floor(rand() * check.details.length)],
-    status: "Open",
-  };
-}
-
-function seedAnomalies(now: number, owners: string[]): Anomaly[] {
-  const rand = mulberry(20261222);
-  const list: Anomaly[] = [];
-  for (let i = 0; i < 58; i += 1) {
-    // Roughly half fall in the last 24 hours, the rest across the week before.
-    const age = i < 30 ? rand() * DAY : DAY + rand() * 6 * DAY;
-    const anomaly = makeAnomaly(rand, 1000 + i, now - age);
-    const roll = rand();
-    if (age > DAY ? roll < 0.92 : roll < 0.45) {
-      anomaly.status = "Resolved";
-      anomaly.resolvedAt = Math.min(now - 5 * MIN, anomaly.at + (15 + rand() * 200) * MIN);
-      anomaly.ownerId = owners[Math.floor(rand() * owners.length)];
-      anomaly.note = "Corrected and confirmed with the branch.";
-    } else if (roll < 0.65) {
-      anomaly.status = "Investigating";
-      anomaly.ownerId = owners[Math.floor(rand() * owners.length)];
-    }
-    list.push(anomaly);
-  }
-  return list.sort((a, b) => b.at - a.at).map((item, index, all) => ({ ...item, id: `ANM-${1000 + all.length - index}` }));
-}
 
 // ───────────────────────── Release model ─────────────────────────
 const ENVS = ["Production", "Staging", "UAT"] as const;
@@ -569,8 +507,6 @@ type Deployment = {
   by: string;
   startedAt: number;
   durationSec?: number;
-  finishAt?: number;
-  willFail?: boolean;
   note?: string;
   ticketId?: string;
 };
@@ -584,79 +520,6 @@ const APPS: AppDef[] = [
   { id: "sms", name: "SMS Gateway", kind: "Service", team: "Platform" },
 ];
 const appById = (id: string) => APPS.find((app) => app.id === id) ?? APPS[0];
-const FAIL_REASONS = [
-  "Database migration failed and the release was not started",
-  "Health check did not pass within 5 minutes of the new version starting",
-  "Smoke tests failed on the login flow",
-];
-
-function seedReleases(now: number, users: string[]): { releases: Release[]; deployments: Deployment[] } {
-  const rand = mulberry(77);
-  const pick = () => users[Math.floor(rand() * users.length)];
-  const plan: [string, string, ReleaseKind, string, string[], number][] = [
-    ["core", "4.11.0", "Minor", "Loan schedule rework", ["New reducing-balance schedule for loans", "Faster member search"], 34],
-    ["core", "4.12.0", "Minor", "Standing orders", ["Standing orders between member accounts", "Fixes TKT-0004 posting delay"], 16],
-    ["core", "4.12.1", "Patch", "Ledger posting fix", ["Fix one-sided journals on reversed deposits", "Related to TKT-0002"], 6],
-    ["core", "4.13.0", "Minor", "End-of-day resume", ["End of day can resume from the failed step", "Audit entries for limit changes"], 1.2],
-    ["portal", "2.7.0", "Minor", "Statements", ["Downloadable account statements"], 22],
-    ["portal", "2.8.0", "Minor", "Loan applications", ["Members can apply for a loan online", "Accessibility fixes on forms"], 4],
-    ["mobile", "3.4.0", "Minor", "Biometric sign in", ["Fingerprint and face sign in"], 27],
-    ["mobile", "3.4.2", "Hotfix", "Balance sync fix", ["Fix balances not refreshing after a transfer"], 9],
-    ["mobile", "3.5.0", "Minor", "Transfers redesign", ["New transfer flow", "Saved recipients"], 2],
-    ["teller", "5.2.0", "Minor", "Till close checks", ["Blocks till close when counts differ"], 19],
-    ["teller", "5.2.1", "Patch", "Receipt printing", ["Fix receipt margins on thermal printers"], 5],
-    ["reports", "1.9.0", "Minor", "Trial balance export", ["Trial balance export to spreadsheet"], 12],
-    ["reports", "1.10.0", "Minor", "Scheduled reports", ["Reports can be scheduled and emailed"], 3],
-    ["sms", "1.3.0", "Minor", "Delivery receipts", ["Delivery receipts stored per message"], 40],
-    ["sms", "1.3.1", "Patch", "Retry fix", ["Stop retrying messages to invalid numbers"], 8],
-  ];
-  const releases: Release[] = plan.map(([appId, version, kind, title, notes, days], index) => ({
-    id: `rel-${index}`,
-    appId,
-    version,
-    kind,
-    title,
-    notes,
-    tickets: [...new Set(notes.join(" ").match(/TKT-\d+/g) ?? [])],
-    createdAt: now - days * DAY,
-    authorId: pick(),
-  }));
-  const deployments: Omit<Deployment, "id">[] = [];
-  const done = (appId: string, version: string, env: Env, daysAgo: number, status: DeployStatus = "Succeeded", note?: string) =>
-    deployments.push({
-      appId,
-      version,
-      env,
-      status,
-      by: pick(),
-      startedAt: now - daysAgo * DAY,
-      durationSec: Math.round(70 + rand() * 260),
-      note,
-    });
-  // Every release goes UAT → Staging → Production unless noted below.
-  const held: Record<string, Env[]> = {
-    "core@4.13.0": ["UAT", "Staging"],
-    "portal@2.8.0": ["UAT", "Staging"],
-    "mobile@3.5.0": ["UAT"],
-    "reports@1.10.0": ["UAT", "Staging"],
-  };
-  releases.forEach((release) => {
-    const days = (now - release.createdAt) / DAY;
-    const envs = held[`${release.appId}@${release.version}`] ?? ["UAT", "Staging", "Production"];
-    envs.forEach((env, step) => done(release.appId, release.version, env, Math.max(0.05, days - 0.3 - step * 0.35)));
-  });
-  done("reports", "1.10.0", "Production", 0.9, "Failed", FAIL_REASONS[0]);
-  done("teller", "5.2.1", "Production", 4.6, "Failed", FAIL_REASONS[1]);
-  done("mobile", "3.4.0", "Production", 26.2, "Rolled back", "Rolled back after sign in errors rose");
-  return {
-    releases: releases.sort((a, b) => b.createdAt - a.createdAt),
-    deployments: deployments
-      .sort((a, b) => a.startedAt - b.startedAt)
-      .map((item, index) => ({ ...item, id: `DEP-${300 + index}` }))
-      .reverse(),
-  };
-}
-
 const cmpVersion = (a: string, b: string) => {
   const pa = a.split(".").map(Number);
   const pb = b.split(".").map(Number);
@@ -670,64 +533,29 @@ type OpsState = {
   paused: string[];
   releases: Release[];
   deployments: Deployment[];
+  liveDeployments: Deployment[];
+  hourly: { bucket: number; count: number; critical: number }[];
 };
 
-export function useOperations(memberIds: string[], notify: (title: string, body: string) => void) {
-  const [state, setState] = useState<OpsState>(() => {
-    try {
-      const stored = JSON.parse(localStorage.getItem(STORE_KEY) ?? "null") as OpsState | null;
-      if (stored?.anomalies && stored.deployments) return stored;
-    } catch {
-      // Unreadable data is replaced by the starting data below.
-    }
-    const now = Date.now();
-    return { anomalies: seedAnomalies(now, memberIds), paused: [], ...seedReleases(now, memberIds) };
-  });
-  useEffect(() => localStorage.setItem(STORE_KEY, JSON.stringify(state)), [state]);
-
-  // Deployments in progress finish on their own a few seconds after starting.
-  const running = state.deployments.some((item) => item.status === "In progress");
-  const notifyRef = useRef(notify);
-  notifyRef.current = notify;
+const EMPTY_OPERATIONS: OpsState = { anomalies: [], paused: [], releases: [], deployments: [], liveDeployments: [], hourly: [] };
+export function useOperations(enabled: boolean) {
+  const args = enabled ? {} : "skip";
+  const summary = useQuery(api.operations.overview, args);
+  const anomalies = usePaginatedQuery(api.operations.anomalies, args, { initialNumItems: 100 });
+  const deployments = usePaginatedQuery(api.operations.deployments, args, { initialNumItems: 100 });
+  const versions = usePaginatedQuery(api.operations.versions, args, { initialNumItems: 100 });
   useEffect(() => {
-    if (!running) return;
-    const timer = window.setInterval(() => {
-      const now = Date.now();
-      setState((current) => {
-        const due = current.deployments.filter((item) => item.status === "In progress" && (item.finishAt ?? 0) <= now);
-        if (!due.length) return current;
-        due.forEach((item) => {
-          const label = `${appById(item.appId).name} ${item.version} to ${item.env}`;
-          if (item.willFail) {
-            toast(`Deployment failed: ${label}`, "error");
-            notifyRef.current("Deployment failed", `${item.id} · ${label}`);
-          } else {
-            toast(`Deployed ${label}`);
-            if (item.env === "Production") confetti();
-          }
-        });
-        return {
-          ...current,
-          deployments: current.deployments.map((item) =>
-            due.includes(item)
-              ? {
-                  ...item,
-                  status: item.willFail ? "Failed" : "Succeeded",
-                  durationSec: Math.round((now - item.startedAt) / 1000),
-                  note: item.willFail ? FAIL_REASONS[2] : item.note,
-                  finishAt: undefined,
-                  willFail: undefined,
-                }
-              : item,
-          ),
-        };
-      });
-    }, 500);
-    return () => window.clearInterval(timer);
-  }, [running]);
-
-  const openAnomalies = state.anomalies.filter((item) => item.status !== "Resolved").length;
-  return { state, setState, openAnomalies, notify };
+    for (const page of [anomalies, deployments, versions])
+      if (page.status === "CanLoadMore") page.loadMore(100);
+  }, [anomalies, deployments, versions]);
+  const state: OpsState = {
+    ...EMPTY_OPERATIONS, ...summary, anomalies: anomalies.results, deployments: deployments.results, releases: versions.results,
+  };
+  const updateAnomaly = useMutation(api.operations.updateAnomaly);
+  const pauseRule = useMutation(api.operations.pauseRule);
+  const recordRelease = useMutation(api.operations.recordRelease);
+  const openAnomalies = state.anomalies.filter(item => item.status !== "Resolved").length;
+  return { state, openAnomalies, updateAnomaly, pauseRule, recordRelease };
 }
 export type Operations = ReturnType<typeof useOperations>;
 
@@ -769,9 +597,9 @@ export function BankingPage({
   canEdit: boolean;
   query: string;
   onOpenTicket: (id: string) => void;
-  onCreateTicket: (request: OpsTicketRequest) => string;
+  onCreateTicket: (request: OpsTicketRequest) => Promise<string>;
 }) {
-  const { state, setState, notify } = ops;
+  const { state, updateAnomaly, pauseRule } = ops;
   const [tab, setTab] = useState<BankTab>("overview");
   const [status, setStatus] = useState<AnomalyStatus | "All" | "Active">("Active");
   const [area, setArea] = useState<Area | "">("");
@@ -788,34 +616,28 @@ export function BankingPage({
   const last24 = anomalies.filter((item) => now - item.at < DAY);
   const prev24 = anomalies.filter((item) => now - item.at >= DAY && now - item.at < 2 * DAY);
   const criticalOpen = active.filter((item) => checkById(item.checkId).severity === "Critical");
-  const atRisk = active.reduce((sum, item) => sum + (item.amount ?? 0), 0);
+  const amountsByCurrency = new Map<string, number>();
+  for (const item of active) {
+    if (item.amount === undefined) continue;
+    const currency = item.currency ?? "KES";
+    amountsByCurrency.set(currency, (amountsByCurrency.get(currency) ?? 0) + item.amount);
+  }
+  const atRisk = [...amountsByCurrency].map(([currency, amount]) => money(amount, currency)).join(" · ") || "None";
   const resolved = anomalies.filter((item) => item.resolvedAt);
   const mttr = resolved.length
     ? resolved.reduce((sum, item) => sum + (item.resolvedAt! - item.at), 0) / resolved.length / MIN
     : 0;
   const nameOf = (id?: string) => members.find((user) => user.id === id)?.name ?? "Unassigned";
 
-  const edit = (id: string, change: Partial<Anomaly>) =>
-    setState((current) => ({
-      ...current,
-      anomalies: current.anomalies.map((item) => (item.id === id ? { ...item, ...change } : item)),
-    }));
-  const simulate = () => {
-    const live = CHECKS.filter((check) => !state.paused.includes(check.id));
-    if (!live.length) return toast("Every detection rule is paused", "error");
-    const rand = Math.random;
-    const number = Math.max(1000, ...anomalies.map((item) => Number(item.id.slice(4)))) + 1;
-    const pool = live.flatMap((check) => Array<CheckDef>(check.weight).fill(check));
-    const anomaly = makeAnomaly(rand, number, Date.now(), pool[Math.floor(rand() * pool.length)].id);
-    const check = checkById(anomaly.checkId);
-    setState((current) => ({ ...current, anomalies: [anomaly, ...current.anomalies] }));
-    setNow(Date.now());
-    toast(`${anomaly.id} detected: ${check.name}`, check.severity === "Critical" ? "error" : undefined);
-    if (check.severity === "Critical") notify(`Critical anomaly: ${check.name}`, `${anomaly.id} · ${anomaly.branch} · ${anomaly.detail}`);
+  const edit = (id: string, change: Partial<Anomaly>) => {
+    const item = anomalies.find(anomaly => anomaly.id === id);
+    if (!item) return;
+    const next = { ...item, ...change };
+    runTask(updateAnomaly({ id, status: next.status, ownerId: next.ownerId, note: next.note }));
   };
   const raiseTicket = (anomaly: Anomaly) => {
     const check = checkById(anomaly.checkId);
-    const ticketId = onCreateTicket({
+    runTask(onCreateTicket({
       source: "Banking monitor",
       origin: anomaly.id,
       title: `${check.name}: ${anomaly.reference} at ${anomaly.branch}`,
@@ -825,7 +647,7 @@ export function BankingPage({
         `Anomaly: ${anomaly.id}`,
         `Reference: ${anomaly.reference}`,
         `Branch or channel: ${anomaly.branch}`,
-        ...(anomaly.amount !== undefined ? [`Amount: ${money(anomaly.amount)}`] : []),
+        ...(anomaly.amount !== undefined ? [`Amount: ${money(anomaly.amount, anomaly.currency)}`] : []),
         `Detected: ${dateTime(anomaly.at)}`,
         `Rule: ${check.rule}`,
         "",
@@ -836,13 +658,7 @@ export function BankingPage({
       module: check.module,
       category: "Bug",
       tags: ["banking-ops", check.area.toLowerCase().replace(/ /g, "-")],
-    });
-    edit(anomaly.id, {
-      ticketId,
-      status: anomaly.status === "Open" ? "Investigating" : anomaly.status,
-      ownerId: anomaly.ownerId ?? currentUser.id,
-    });
-    toast(`${ticketId} created for ${anomaly.id}`);
+    }).then(id => toast(`${id} created for ${anomaly.id}`)));
   };
 
   const needle = query.trim().toLowerCase();
@@ -900,17 +716,6 @@ export function BankingPage({
             { id: "rules", label: "Detection rules", icon: ShieldCheck, count: CHECKS.length },
           ]}
         />
-        <div className="tabbar-actions">
-          <SimNote
-            text="Simulated detections"
-            title="No core banking system is connected. These anomalies are generated in your browser."
-          />
-          {canEdit && (
-            <button className="button button-primary" onClick={simulate}>
-              <Zap size={15} /> Simulate anomaly
-            </button>
-          )}
-        </div>
       </div>
       <StatStrip
         items={[
@@ -932,7 +737,7 @@ export function BankingPage({
           },
           {
             label: "Amount under review",
-            value: money(atRisk),
+            value: atRisk,
             hint: "Sum of open anomalies with an amount",
           },
           {
@@ -946,11 +751,11 @@ export function BankingPage({
       {tab === "overview" && (
         <div className="ops-body">
           <div className="ops-charts">
-            <HourlyChart anomalies={last24} now={now} />
+            <HourlyChart hourly={state.hourly} now={now} />
             <figure className="chart-card">
               <figcaption>
                 <span className="chart-title">
-                  Open anomalies by area <small>simulated</small>
+                  Open anomalies by area
                 </span>
               </figcaption>
               <ul className="area-bars">
@@ -1116,7 +921,7 @@ export function BankingPage({
                           <code>{item.reference}</code>
                         </td>
                         <td>{item.branch}</td>
-                        <td className="num">{item.amount !== undefined ? money(item.amount) : <span className="muted-cell">n/a</span>}</td>
+                        <td className="num">{item.amount !== undefined ? money(item.amount, item.currency) : <span className="muted-cell">n/a</span>}</td>
                         <td>
                           <SeverityBadge severity={check.severity} />
                         </td>
@@ -1186,12 +991,7 @@ export function BankingPage({
                           <button
                             className="button"
                             aria-pressed={paused}
-                            onClick={() =>
-                              setState((current) => ({
-                                ...current,
-                                paused: paused ? current.paused.filter((id) => id !== check.id) : [...current.paused, check.id],
-                              }))
-                            }
+                            onClick={() => runTask(pauseRule({ id: check.id, paused: !paused }))}
                           >
                             {paused ? <Play size={14} /> : <Pause size={14} />} {paused ? "Resume" : "Pause"}
                           </button>
@@ -1204,8 +1004,7 @@ export function BankingPage({
             );
           })}
           <p className="timeline-hint">
-            <FlaskConical size={13} /> These rules describe what each detection looks for. Nothing is connected to a core banking
-            system yet, so a paused rule is only left out of “Simulate anomaly”.
+            Pausing a rule stops new detections from being recorded. Existing anomalies stay available for investigation.
           </p>
         </div>
       )}
@@ -1271,7 +1070,7 @@ function AnomalyModal({
   const facts: [string, ReactNode][] = [
     ["Reference", <code>{anomaly.reference}</code>],
     ["Branch or channel", anomaly.branch],
-    ["Amount", anomaly.amount !== undefined ? money(anomaly.amount) : "Not applicable"],
+    ["Amount", anomaly.amount !== undefined ? money(anomaly.amount, anomaly.currency) : "Not applicable"],
     ["Detected", `${dateTime(anomaly.at)} (${ago(now - anomaly.at)})`],
     ["Area", check.area],
     ["Owner", ownerName],
@@ -1366,18 +1165,14 @@ function AnomalyModal({
   );
 }
 
-function HourlyChart({ anomalies, now }: { anomalies: Anomaly[]; now: number }) {
+function HourlyChart({ hourly, now }: { hourly: OpsState["hourly"]; now: number }) {
   const [asTable, setAsTable] = useState(false);
   const [hover, setHover] = useState<number | null>(null);
   const start = Math.floor(now / HOUR) * HOUR - 23 * HOUR;
   const buckets = Array.from({ length: 24 }, (_, index) => {
     const from = start + index * HOUR;
-    const inHour = anomalies.filter((item) => item.at >= from && item.at < from + HOUR);
-    return {
-      from,
-      count: inHour.length,
-      critical: inHour.filter((item) => checkById(item.checkId).severity === "Critical").length,
-    };
+    const point = hourly.find(item => item.bucket === from);
+    return { from, count: point?.count ?? 0, critical: point?.critical ?? 0 };
   });
   const hourLabel = (ms: number) => new Date(ms).toLocaleTimeString(undefined, { hour: "numeric" });
   const max = Math.max(4, ...buckets.map((bucket) => bucket.count));
@@ -1392,7 +1187,7 @@ function HourlyChart({ anomalies, now }: { anomalies: Anomaly[]; now: number }) 
     <figure className="chart-card">
       <figcaption>
         <span className="chart-title">
-          Anomalies detected per hour, last 24 hours <small>simulated</small>
+          Anomalies detected per hour, last 24 hours
         </span>
         <span className="segmented-tabs small">
           <button className={asTable ? "" : "active"} onClick={() => setAsTable(false)} aria-label="Show chart" title="Chart">
@@ -1510,14 +1305,13 @@ export function ReleasesPage({
   canEdit: boolean;
   query: string;
   onOpenTicket: (id: string) => void;
-  onCreateTicket: (request: OpsTicketRequest) => string;
+  onCreateTicket: (request: OpsTicketRequest) => Promise<string>;
 }) {
-  const { state, setState } = ops;
+  const { state, recordRelease } = ops;
   const { releases, deployments } = state;
   const [tab, setTab] = useState<ReleaseTab>("overview");
   const [appFilter, setAppFilter] = useState("");
   const [envFilter, setEnvFilter] = useState<Env | "">("");
-  const [deploying, setDeploying] = useState<{ appId: string; version?: string; env?: Env } | null>(null);
   const [drafting, setDrafting] = useState(false);
   const now = Date.now();
   const userOf = (id: string) => members.find((user) => user.id === id);
@@ -1525,7 +1319,7 @@ export function ReleasesPage({
 
   // What is live in an environment is the newest deployment that succeeded there.
   const live = (appId: string, env: Env) =>
-    deployments.find((item) => item.appId === appId && item.env === env && item.status === "Succeeded");
+    state.liveDeployments.find(item => item.appId === appId && item.env === env);
   const running = (appId: string, env: Env) =>
     deployments.find((item) => item.appId === appId && item.env === env && item.status === "In progress");
   const latestRelease = (appId: string) =>
@@ -1533,49 +1327,9 @@ export function ReleasesPage({
   const behind = (appId: string, version?: string) =>
     version ? releases.filter((item) => item.appId === appId && cmpVersion(item.version, version) > 0).length : 0;
 
-  const nextId = () => `DEP-${Math.max(299, ...deployments.map((item) => Number(item.id.slice(4)))) + 1}`;
-  const deploy = (appId: string, version: string, env: Env, willFail: boolean, note?: string) => {
-    const startedAt = Date.now();
-    setState((current) => ({
-      ...current,
-      deployments: [
-        {
-          id: nextId(),
-          appId,
-          version,
-          env,
-          status: "In progress",
-          by: currentUser.id,
-          startedAt,
-          finishAt: startedAt + 6000,
-          willFail,
-          note,
-        },
-        ...current.deployments,
-      ],
-    }));
-    toast(`Deploying ${appById(appId).name} ${version} to ${env}`);
-  };
-  const rollBack = (target: Deployment) => {
-    const previous = deployments.find(
-      (item) =>
-        item.appId === target.appId &&
-        item.env === target.env &&
-        item.status === "Succeeded" &&
-        item.id !== target.id &&
-        item.version !== target.version,
-    );
-    if (!previous) return toast("There is no earlier version to roll back to", "error");
-    if (!window.confirm(`Roll ${appById(target.appId).name} on ${target.env} back from ${target.version} to ${previous.version}?`)) return;
-    setState((current) => ({
-      ...current,
-      deployments: current.deployments.map((item) => (item.id === target.id ? { ...item, status: "Rolled back" } : item)),
-    }));
-    deploy(target.appId, previous.version, target.env, false, `Rollback of ${target.id} (${target.version})`);
-  };
   const raiseTicket = (item: Deployment) => {
     const app = appById(item.appId);
-    const ticketId = onCreateTicket({
+    runTask(onCreateTicket({
       source: "Release",
       origin: item.id,
       title: `Deployment failed: ${app.name} ${item.version} to ${item.env}`,
@@ -1586,19 +1340,14 @@ export function ReleasesPage({
         `Application: ${app.name} (${app.kind})`,
         `Version: ${item.version}`,
         `Environment: ${item.env}`,
-        `Started: ${dateTime(item.startedAt)} by ${userOf(item.by)?.name ?? "a former member"}`,
+        `Started: ${dateTime(item.startedAt)} by ${userOf(item.by)?.name ?? item.by}`,
         `Still live on ${item.env}: ${live(item.appId, item.env)?.version ?? "nothing"}`,
       ].join("\n"),
       priority: item.env === "Production" ? "High" : "Medium",
       module: "Settings",
       category: "Bug",
       tags: ["release", item.env.toLowerCase()],
-    });
-    setState((current) => ({
-      ...current,
-      deployments: current.deployments.map((entry) => (entry.id === item.id ? { ...entry, ticketId } : entry)),
-    }));
-    toast(`${ticketId} created for ${item.id}`);
+    }).then(id => toast(`${id} created for ${item.id}`)));
   };
 
   const week = deployments.filter((item) => now - item.startedAt < 7 * DAY);
@@ -1658,16 +1407,10 @@ export function ReleasesPage({
           ]}
         />
         <div className="tabbar-actions">
-          <SimNote text="Simulated deployments" title="No deployment pipeline is connected. Deployments here only change this page." />
           {canEdit && (
-            <>
-              <button className="button" onClick={() => setDrafting(true)}>
-                <Plus size={15} /> New version
-              </button>
-              <button className="button button-primary" onClick={() => setDeploying({ appId: appFilter || APPS[0].id })}>
-                <Rocket size={15} /> Deploy
-              </button>
-            </>
+            <button className="button" onClick={() => setDrafting(true)}>
+              <Plus size={15} /> New version
+            </button>
           )}
         </div>
       </div>
@@ -1716,9 +1459,6 @@ export function ReleasesPage({
             <tbody>
               {shownApps.map((app) => {
                 const latest = latestRelease(app.id);
-                const staging = live(app.id, "Staging");
-                const production = live(app.id, "Production");
-                const canPromote = staging && (!production || cmpVersion(staging.version, production.version) > 0);
                 return (
                   <tr
                     key={app.id}
@@ -1764,20 +1504,6 @@ export function ReleasesPage({
                     <td className="env-cell">
                       <span className="version">{latest?.version ?? "None"}</span>
                       {latest && <small>{latest.title}</small>}
-                    </td>
-                    <td className="ops-actions">
-                      {canEdit && canPromote && !running(app.id, "Production") && (
-                        <button
-                          className="button"
-                          title={`Deploy ${staging.version} to Production`}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            setDeploying({ appId: app.id, version: staging.version, env: "Production" });
-                          }}
-                        >
-                          <ArrowUpRight size={14} /> Promote {staging.version}
-                        </button>
-                      )}
                     </td>
                   </tr>
                 );
@@ -1864,16 +1590,6 @@ export function ReleasesPage({
                               <TicketIcon size={14} /> Create ticket
                             </button>
                           )}
-                          {canEdit && item.status === "Failed" && !running(item.appId, item.env) && (
-                            <button className="button" onClick={() => setDeploying({ appId: item.appId, version: item.version, env: item.env })}>
-                              <Rocket size={14} /> Retry
-                            </button>
-                          )}
-                          {canEdit && isLive && !running(item.appId, item.env) && (
-                            <button className="button" onClick={() => rollBack(item)}>
-                              <Undo2 size={14} /> Roll back
-                            </button>
-                          )}
                         </td>
                       </tr>
                     );
@@ -1882,7 +1598,7 @@ export function ReleasesPage({
               </table>
             </div>
           ) : (
-            <EmptyState icon={Rocket} title="No deployments match" text="Change the filters, or start a deployment." />
+            <EmptyState icon={Rocket} title="No deployments match" text="Deployments appear here when CI sends an event." />
           )}
         </>
       )}
@@ -1920,11 +1636,6 @@ export function ReleasesPage({
                             <span className="muted-cell">Not live anywhere</span>
                           )}
                         </span>
-                        {canEdit && (
-                          <button className="button" onClick={() => setDeploying({ appId: release.appId, version: release.version })}>
-                            <Rocket size={14} /> Deploy
-                          </button>
-                        )}
                       </div>
                       <ul className="release-notes">
                         {release.notes.map((line) => (
@@ -1953,152 +1664,18 @@ export function ReleasesPage({
         </>
       )}
 
-      {deploying && (
-        <DeployModal
-          initial={deploying}
-          releases={releases}
-          liveVersion={(appId, env) => live(appId, env)?.version}
-          busy={(appId, env) => !!running(appId, env)}
-          onClose={() => setDeploying(null)}
-          onDeploy={(appId, version, env, willFail) => {
-            deploy(appId, version, env, willFail);
-            setDeploying(null);
-            setAppFilter("");
-            setEnvFilter("");
-            setTab("deployments");
-          }}
-        />
-      )}
       {drafting && (
         <ReleaseModal
           releases={releases}
           initialApp={appFilter || APPS[0].id}
           onClose={() => setDrafting(false)}
-          onCreate={(draft) => {
-            setState((current) => ({
-              ...current,
-              releases: [
-                { ...draft, id: crypto.randomUUID(), createdAt: Date.now(), authorId: currentUser.id },
-                ...current.releases,
-              ],
-            }));
+          onCreate={(draft) => runTask(recordRelease(draft).then(() => {
             setDrafting(false);
             setTab("releases");
             toast(`${appById(draft.appId).name} ${draft.version} recorded`);
-          }}
+          }))}
         />
       )}
-    </div>
-  );
-}
-
-function DeployModal({
-  initial,
-  releases,
-  liveVersion,
-  busy,
-  onClose,
-  onDeploy,
-}: {
-  initial: { appId: string; version?: string; env?: Env };
-  releases: Release[];
-  liveVersion: (appId: string, env: Env) => string | undefined;
-  busy: (appId: string, env: Env) => boolean;
-  onClose: () => void;
-  onDeploy: (appId: string, version: string, env: Env, willFail: boolean) => void;
-}) {
-  const versionsOf = (id: string) =>
-    releases.filter((item) => item.appId === id).sort((a, b) => cmpVersion(b.version, a.version));
-  const [appId, setAppId] = useState(initial.appId);
-  const [version, setVersion] = useState(initial.version ?? versionsOf(initial.appId)[0]?.version ?? "");
-  const [env, setEnv] = useState<Env>(initial.env ?? "UAT");
-  const [willFail, setWillFail] = useState(false);
-  useEscape(onClose);
-  const current = liveVersion(appId, env);
-  const blocked = busy(appId, env);
-  const direction = !current ? "first" : cmpVersion(version, current);
-  return (
-    <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
-      <form
-        className="invite-modal"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (!version || blocked) return shake(event.currentTarget);
-          onDeploy(appId, version, env, willFail);
-        }}
-      >
-        <header>
-          <div>
-            <span>RELEASES</span>
-            <h2>Deploy a version</h2>
-          </div>
-          <button type="button" className="icon-button" onClick={onClose} aria-label="Close">
-            <X size={19} />
-          </button>
-        </header>
-        <label>
-          Application
-          <Select
-            value={appId}
-            onChange={(event) => {
-              setAppId(event.target.value);
-              setVersion(versionsOf(event.target.value)[0]?.version ?? "");
-            }}
-          >
-            {APPS.map((app) => (
-              <option key={app.id} value={app.id}>
-                {app.name}
-              </option>
-            ))}
-          </Select>
-        </label>
-        <div className="field-pair">
-          <label>
-            Version
-            <Select value={version} onChange={(event) => setVersion(event.target.value)}>
-              {versionsOf(appId).map((item) => (
-                <option key={item.id} value={item.version}>
-                  {item.version} · {item.title}
-                </option>
-              ))}
-            </Select>
-          </label>
-          <label>
-            Environment
-            <Select value={env} onChange={(event) => setEnv(event.target.value as Env)}>
-              {ENVS.map((item) => (
-                <option key={item}>{item}</option>
-              ))}
-            </Select>
-          </label>
-        </div>
-        <label className="check-line">
-          <input type="checkbox" checked={willFail} onChange={(event) => setWillFail(event.target.checked)} />
-          Make this deployment fail
-          <span className="muted-inline">To try the failure flow</span>
-        </label>
-        <p className={`modal-note${blocked || direction === 0 || (direction !== "first" && direction < 0) ? " warn" : ""}`}>
-          <FlaskConical size={13} />{" "}
-          {blocked
-            ? `A deployment to ${env} is already running for this application.`
-            : direction === "first"
-              ? `Nothing is live on ${env} yet. This will be the first deployment there.`
-              : direction === 0
-                ? `${version} is already live on ${env}. This would redeploy it.`
-                : direction < 0
-                  ? `${env} is on ${current}. This is a downgrade to ${version}.`
-                  : `${env} moves from ${current} to ${version}.`}{" "}
-          Nothing is really deployed. The run finishes after about 6 seconds.
-        </p>
-        <footer>
-          <button type="button" className="button" onClick={onClose}>
-            Cancel
-          </button>
-          <button className="button button-primary" disabled={!version || blocked}>
-            <Rocket size={14} /> Deploy to {env}
-          </button>
-        </footer>
-      </form>
     </div>
   );
 }

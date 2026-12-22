@@ -1,9 +1,8 @@
-// Sign in, sign up, password reset, and the profile menu.
-//
-// This app has no server. Accounts live in this browser's storage and the
-// password check runs here, so it keeps the screens honest for a demo but is
-// not real security. Every screen that depends on that says so.
 import { type CSSProperties, type FormEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useAuthActions } from "@convex-dev/auth/react";
+import { useAction } from "convex/react";
+import { api } from "../convex/_generated/api";
+import { errorText, setRememberSession } from "./backend";
 import { createPortal } from "react-dom";
 import {
   AlertCircle,
@@ -11,7 +10,6 @@ import {
   ChevronsUpDown,
   Eye,
   EyeOff,
-  FlaskConical,
   HeartPulse,
   Keyboard,
   LifeBuoy,
@@ -25,40 +23,7 @@ import {
 import { Avatar, type User } from "./App";
 import { IconSwap, Select, shake, toast } from "./ui";
 
-// ───────────────────────── Accounts ─────────────────────────
-type Account = { userId: string; name: string; email: string; salt: string; hash: string };
-const ACCOUNTS_KEY = "issudesk-accounts";
-const SESSION_KEY = "issudesk-session";
-export const DEMO_PASSWORD = "demo1234";
 const MIN_PASSWORD = 8;
-
-const loadAccounts = (): Account[] => {
-  try {
-    const saved = JSON.parse(localStorage.getItem(ACCOUNTS_KEY) ?? "[]");
-    return Array.isArray(saved) ? saved : [];
-  } catch {
-    return [];
-  }
-};
-const sameEmail = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
-async function digest(password: string, salt: string) {
-  const bytes = new TextEncoder().encode(`${salt}:${password}`);
-  const buffer = await crypto.subtle.digest("SHA-256", bytes);
-  return Array.from(new Uint8Array(buffer), (byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-async function storePassword(user: { id: string; name: string; email: string }, password: string) {
-  const salt = crypto.randomUUID();
-  const account = { userId: user.id, name: user.name, email: user.email, salt, hash: await digest(password, salt) };
-  const others = loadAccounts().filter((item) => item.userId !== user.id);
-  localStorage.setItem(ACCOUNTS_KEY, JSON.stringify([...others, account]));
-}
-// Seeded members have no stored password until they change it; they use the
-// demo password shown on the sign-in screen.
-async function passwordMatches(user: User, password: string) {
-  const account = loadAccounts().find((item) => item.userId === user.id);
-  if (!account) return password === DEMO_PASSWORD;
-  return (await digest(password, account.salt)) === account.hash;
-}
 const initialsOf = (name: string) =>
   name
     .split(/\s+/)
@@ -67,32 +32,6 @@ const initialsOf = (name: string) =>
     .join("")
     .slice(0, 2)
     .toUpperCase();
-
-// Members who signed up in this browser, added back after a reload.
-export function withAccounts(seed: User[]): User[] {
-  const extra = loadAccounts()
-    .filter((account) => !seed.some((user) => user.id === account.userId))
-    .map(
-      (account): User => ({
-        id: account.userId,
-        name: account.name,
-        email: account.email,
-        initials: initialsOf(account.name),
-        role: "Reporter",
-        color: "#e5edff",
-        team: "Operations",
-        lastActive: "Online",
-        status: "Active",
-      }),
-    );
-  return [...seed, ...extra];
-}
-export const readSession = () => localStorage.getItem(SESSION_KEY) ?? sessionStorage.getItem(SESSION_KEY);
-export function writeSession(userId: string | null, remember = true) {
-  localStorage.removeItem(SESSION_KEY);
-  sessionStorage.removeItem(SESSION_KEY);
-  if (userId) (remember ? localStorage : sessionStorage).setItem(SESSION_KEY, userId);
-}
 
 // ───────────────────────── Sign-in screens ─────────────────────────
 type Mode = "signin" | "signup" | "reset";
@@ -142,94 +81,72 @@ function PasswordField({
   );
 }
 
-export function AuthScreen({
-  members,
-  onSignIn,
-  onCreate,
-}: {
-  members: User[];
-  onSignIn: (userId: string, remember: boolean) => void;
-  onCreate: (user: User) => void;
-}) {
-  const [mode, setMode] = useState<Mode>("signin");
+export function AuthScreen() {
+  const { signIn } = useAuthActions();
+  const invitedEmail = new URLSearchParams(location.search).get("invite");
+  const [mode, setMode] = useState<Mode>(invitedEmail ? "signup" : "signin");
   const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
+  const [email, setEmail] = useState(invitedEmail ?? "");
   const [password, setPassword] = useState("");
   const [remember, setRemember] = useState(true);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [resetFor, setResetFor] = useState<User | null>(null);
-  const form = useRef<HTMLFormElement>(null);
-  const [stored] = useState(loadAccounts);
-  const demo = members.filter((user) => user.status === "Active" && !stored.some((account) => account.userId === user.id)).slice(0, 5);
+  const [resetFor, setResetFor] = useState(false);
+  const [verifying, setVerifying] = useState(false);
+  const [code, setCode] = useState("");
 
   const go = (next: Mode) => {
     setMode(next);
     setError("");
     setPassword("");
-    setResetFor(null);
-  };
-  const fail = (message: string, field: "name" | "email" | "password") => {
-    setError(message);
-    shake(form.current?.querySelector(`[data-field="${field}"] input`));
-    setBusy(false);
+    setResetFor(false);
+    setVerifying(false);
+    setCode("");
   };
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (busy) return;
     setError("");
     setBusy(true);
-    const found = members.find((user) => sameEmail(user.email, email));
-    if (mode === "signin") {
-      if (!found || !(await passwordMatches(found, password)))
-        return fail("That email and password do not match an account.", "password");
-      if (found.status === "Deactivated")
-        return fail("This account has been deactivated. Ask a workspace admin to restore it.", "email");
-      toast(`Signed in as ${found.name}`);
-      onSignIn(found.id, remember);
-    } else if (mode === "signup") {
-      if (name.trim().length < 2) return fail("Enter your full name.", "name");
-      if (found) return fail("An account with this email already exists. Sign in instead.", "email");
-      if (password.length < MIN_PASSWORD)
-        return fail(`Use at least ${MIN_PASSWORD} characters for the password.`, "password");
-      const user: User = {
-        id: `u${Date.now().toString(36)}`,
-        name: name.trim(),
-        email: email.trim(),
-        initials: initialsOf(name),
-        role: "Reporter",
-        color: "#e5edff",
-        team: "Operations",
-        lastActive: "Online",
-        status: "Active",
-      };
-      await storePassword(user, password);
-      onCreate(user);
-      toast(`Welcome, ${user.name.split(" ")[0]}`);
-      onSignIn(user.id, true);
-    } else if (!resetFor) {
-      if (!found) return fail("No account uses that email.", "email");
-      setResetFor(found);
-      setBusy(false);
-    } else {
-      if (password.length < MIN_PASSWORD)
-        return fail(`Use at least ${MIN_PASSWORD} characters for the password.`, "password");
-      await storePassword(resetFor, password);
-      toast("Password updated. Sign in with the new one.");
-      go("signin");
+    const address = email.trim().toLowerCase();
+    try {
+      if (!verifying && mode === "signup" && name.trim().length < 2) throw new Error("Enter your full name.");
+      if (!verifying && (mode === "signup" || resetFor) && (password.length < MIN_PASSWORD || password.length > 128))
+        throw new Error("Use between 8 and 128 characters for your password.");
+      setRememberSession(mode !== "signin" || remember);
+      if (verifying) await signIn("password", { flow: "email-verification", email: address, code: code.trim() });
+      else if (mode === "signin" || mode === "signup") {
+        const { signingIn } = await signIn("password", {
+          flow: mode === "signin" ? "signIn" : "signUp", email: address, password,
+          ...(mode === "signup" ? { name: name.trim() } : {}),
+        });
+        if (!signingIn) setVerifying(true);
+      }
+      else if (resetFor) await signIn("password", { flow: "reset-verification", email: address, code: code.trim(), newPassword: password });
+      else {
+        await signIn("password", { flow: "reset", email: address });
+        setResetFor(true);
+      }
+    } catch (error) {
+      const validation = error instanceof Error && ["Enter your full name.", "Use between 8 and 128 characters for your password."].includes(error.message);
+      setError(validation ? error.message : errorText(error, verifying ? "Could not verify the code. Check it and try again." : mode === "signin"
+        ? "That email and password do not match an account."
+        : mode === "signup" ? "Could not create this account. Try signing in if it already exists."
+        : "Could not reset your password. Check the code or contact your administrator."));
+    } finally {
       setBusy(false);
     }
   };
 
   const title =
-    mode === "signin" ? "Sign in to IssuDesk" : mode === "signup" ? "Create your account" : "Reset your password";
+    verifying ? "Verify your email" : mode === "signin" ? "Sign in to IssuDesk" : mode === "signup" ? "Create your account" : "Reset your password";
   const lead =
-    mode === "signin"
+    verifying ? `Enter the code sent to ${email}.` : mode === "signin"
       ? "Welcome back. Enter your details to open the workspace."
       : mode === "signup"
         ? "You join as a reporter. An admin can change your role later."
         : resetFor
-          ? `Choose a new password for ${resetFor.email}.`
+          ? `Choose a new password for ${email}.`
           : "Enter the email you sign in with.";
   return (
     <div className="auth">
@@ -260,7 +177,7 @@ export function AuthScreen({
         </p>
       </aside>
       <main className="auth-main">
-        <form className="auth-card" ref={form} onSubmit={submit}>
+        <form className="auth-card" onSubmit={submit}>
           {mode !== "signin" && (
             <button type="button" className="auth-back" onClick={() => go("signin")}>
               <ArrowLeft size={14} /> Back to sign in
@@ -269,7 +186,7 @@ export function AuthScreen({
           <h1>{title}</h1>
           <p className="auth-lead">{lead}</p>
 
-          {mode === "signup" && (
+          {!verifying && mode === "signup" && (
             <label className="auth-field" data-field="name">
               <span>Full name</span>
               <input
@@ -281,7 +198,7 @@ export function AuthScreen({
               />
             </label>
           )}
-          {!(mode === "reset" && resetFor) && (
+          {!verifying && !(mode === "reset" && resetFor) && (
             <label className="auth-field" data-field="email">
               <span>{mode === "signup" ? "Work email" : "Email"}</span>
               <input
@@ -295,7 +212,13 @@ export function AuthScreen({
               />
             </label>
           )}
-          {(mode !== "reset" || resetFor) && (
+          {(verifying || mode === "reset" && resetFor) && (
+            <label className="auth-field">
+              <span>Verification code</span>
+              <input autoComplete="one-time-code" required value={code} onChange={(event) => setCode(event.target.value)} />
+            </label>
+          )}
+          {!verifying && (mode !== "reset" || resetFor) && (
             <div data-field="password">
               <PasswordField
                 label={mode === "signin" ? "Password" : mode === "signup" ? "Create a password" : "New password"}
@@ -313,7 +236,7 @@ export function AuthScreen({
               />
             </div>
           )}
-          {mode === "signin" && (
+          {!verifying && mode === "signin" && (
             <label className="auth-check">
               <input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} />
               Keep me signed in on this browser
@@ -325,7 +248,7 @@ export function AuthScreen({
             </p>
           )}
           <button className="button button-primary auth-submit" disabled={busy}>
-            {mode === "signin"
+            {verifying ? "Verify email" : mode === "signin"
               ? "Sign in"
               : mode === "signup"
                 ? "Create account"
@@ -333,7 +256,7 @@ export function AuthScreen({
                   ? "Save new password"
                   : "Continue"}
           </button>
-          {mode === "signin" && (
+          {!verifying && mode === "signin" && (
             <p className="auth-switch">
               New to IssuDesk?{" "}
               <button type="button" className="auth-link" onClick={() => go("signup")}>
@@ -342,35 +265,6 @@ export function AuthScreen({
             </p>
           )}
 
-          {mode === "signin" && (
-            <div className="auth-demo">
-              <p>
-                <FlaskConical size={13} strokeWidth={1.75} /> Demo accounts, password <code>{DEMO_PASSWORD}</code>
-              </p>
-              <div>
-                {demo.map((user) => (
-                  <button
-                    type="button"
-                    key={user.id}
-                    onClick={() => {
-                      setEmail(user.email);
-                      setPassword(DEMO_PASSWORD);
-                      setError("");
-                    }}
-                  >
-                    <Avatar user={user} size="sm" />
-                    <b>{user.name}</b>
-                    <span>{user.role === "Agent" ? "User" : user.role}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-          <p className="auth-note">
-            {mode === "reset"
-              ? "This demo has no mail server, so the password is reset here instead of through an emailed link."
-              : "This demo has no server. Accounts and passwords are kept in this browser only."}
-          </p>
         </form>
       </main>
     </div>
@@ -510,10 +404,11 @@ export function ProfileModal({
 }: {
   user: User;
   onClose: () => void;
-  onSave: (user: User) => void;
+  onSave: (user: User) => Promise<unknown>;
 }) {
   const [name, setName] = useState(user.name);
   const [team, setTeam] = useState(user.team);
+  const changePassword = useAction(api.users.changePassword);
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
   const [error, setError] = useState("");
@@ -526,12 +421,15 @@ export function ProfileModal({
     };
     if (name.trim().length < 2) return fail("Enter your full name.", "name");
     const updated = { ...user, name: name.trim(), team, initials: initialsOf(name) };
-    if (current || next) {
-      if (!(await passwordMatches(user, current))) return fail("The current password is not right.", "current");
-      if (next.length < MIN_PASSWORD) return fail(`Use at least ${MIN_PASSWORD} characters.`, "next");
-      await storePassword(updated, next);
+    try {
+      if (current || next) {
+        if (next.length < MIN_PASSWORD) return fail(`Use at least ${MIN_PASSWORD} characters.`, "next");
+        await changePassword({ current, next });
+      }
+      await onSave(updated);
+    } catch (error) {
+      return fail(errorText(error), "current");
     }
-    onSave(updated);
     toast(next ? "Profile and password saved" : "Profile saved");
     onClose();
   };

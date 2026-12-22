@@ -1,6 +1,6 @@
-// Team messaging: channels, direct messages, threads, reactions, mentions and
-// pins. There is no server, so messages are kept in this browser and nobody
-// else receives them; the channel list says so.
+import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
+import { api } from "../convex/_generated/api";
+import { runTask } from "./backend";
 import {
   type FormEvent,
   type KeyboardEvent,
@@ -13,7 +13,6 @@ import {
 } from "react";
 import {
   AtSign,
-  FlaskConical,
   Hash,
   Lock,
   MessageSquare,
@@ -53,93 +52,15 @@ type Message = {
   ticketId?: string;
   system?: boolean;
 };
-type ChatState = {
-  channels: Channel[];
-  messages: Message[];
-  read: Record<string, Record<string, number>>;
-};
 type TicketRef = { id: string; title: string; status: string };
-
-const STORE_KEY = "issudesk-chat";
 const EMOJI = ["👍", "✅", "🎉", "👀", "❤️", "🙏", "😄", "🚀"];
 const HOUR = 3600000;
 const dmId = (a: string, b: string) => `dm:${[a, b].sort().join(":")}`;
 
-function seed(): ChatState {
-  const now = Date.now();
-  let count = 0;
-  const say = (
-    channelId: string,
-    authorId: string,
-    hoursAgo: number,
-    text: string,
-    extra: Partial<Message> = {},
-  ): Message => ({
-    id: `m${++count}`,
-    channelId,
-    authorId,
-    text,
-    at: now - hoursAgo * HOUR,
-    reactions: {},
-    ...extra,
-  });
-  const everyone = ["u1", "u2", "u3", "u4", "u5", "u6"];
-  const staff = ["u1", "u2", "u3", "u4", "u6"];
-  const messages = [
-    say("general", "u1", 50, "Welcome to the workspace chat. Use #support for ticket questions and #incidents when something is down."),
-    say("general", "u4", 27, "Month-end statements run on Friday. Please keep the batch servers quiet that evening.", {
-      reactions: { "👍": ["u2", "u3"] },
-      pinned: true,
-    }),
-    say("general", "u2", 5, "Design review for the new member profile page is tomorrow at 10."),
-    say("support", "u5", 30, "The fees and commission export is stuck on “Preparing download” again. TKT-0010 has the details."),
-    say("support", "u2", 29.5, "Looking at it now. @Tanjim Islam can you check whether the report generator timeout was raised?", {
-      reactions: { "👀": ["u1"] },
-    }),
-    say("support", "u1", 29, "Not yet, it is the second item on the checklist."),
-    say("support", "u3", 6, "New starter still cannot reach the portal, see TKT-0009. Their role was never approved."),
-    say("support", "u4", 2, "Members are reporting OTP codes arriving late on mobile banking. Is this already tracked?"),
-    say("incidents", "u3", 9, "batch-02 stopped reporting. I am on call and looking into it.", { pinned: true }),
-    say("incidents", "u6", 8.5, "Disk on batch-01 is above 85% as well. Might be the same job filling both."),
-    say("incidents", "u3", 8, "Agreed. Clearing old exports first."),
-    say(dmId("u1", "u2"), "u2", 4, "Can you review my notes on the vault reconciliation ticket before I send it for review?"),
-    say(dmId("u1", "u2"), "u1", 3.5, "Yes, I will look after lunch."),
-  ];
-  const thread = messages.find((item) => item.text.startsWith("Members are reporting"))!;
-  messages.push(
-    say("support", "u1", 1.5, "Yes, TKT-0012. I am triaging it now.", { parentId: thread.id }),
-    say("support", "u4", 1.2, "Thanks. I will point members to that one.", { parentId: thread.id }),
-  );
-  return {
-    channels: [
-      { id: "general", name: "general", topic: "Announcements and everyday chatter", kind: "channel", members: everyone },
-      { id: "support", name: "support", topic: "Questions about open tickets", kind: "channel", members: everyone },
-      { id: "incidents", name: "incidents", topic: "Live incidents and on-call handoffs", kind: "channel", members: staff, isPrivate: true },
-    ],
-    messages,
-    read: {},
-  };
-}
-
-export function useChat(userId: string) {
-  const [state, setState] = useState<ChatState>(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem(STORE_KEY) ?? "null");
-      return saved?.channels ? saved : seed();
-    } catch {
-      return seed();
-    }
-  });
-  useEffect(() => localStorage.setItem(STORE_KEY, JSON.stringify(state)), [state]);
-  const mine = (channel: Channel) => channel.members.includes(userId);
-  const unreadIn = (channelId: string) => {
-    const seen = state.read[userId]?.[channelId] ?? 0;
-    return state.messages.filter(
-      (item) => item.channelId === channelId && !item.parentId && item.authorId !== userId && item.at > seen,
-    ).length;
-  };
-  const unread = state.channels.filter(mine).reduce((sum, channel) => sum + unreadIn(channel.id), 0);
-  return { state, setState, unread, unreadIn };
+export function useChat() {
+  const channels = useQuery(api.chat.channels, {}) ?? [];
+  const unreadIn = (id: string) => channels.find(channel => channel.id === id)?.unread ?? 0;
+  return { channels, unreadIn, unread: channels.reduce((sum, channel) => sum + channel.unread, 0) };
 }
 export type Chat = ReturnType<typeof useChat>;
 
@@ -375,15 +296,22 @@ export function ChatPage({
   tickets: TicketRef[];
   query: string;
   onOpenTicket: (id: string) => void;
-  onCreateTicket: (title: string, description: string, origin: string) => string;
+  onCreateTicket: (title: string, description: string, origin: string) => Promise<string>;
 }) {
-  const { state, setState, unreadIn } = chat;
+  const { channels: conversations, unreadIn } = chat;
+  const send = useMutation(api.chat.send);
+  const change = useMutation(api.chat.change);
+  const read = useMutation(api.chat.markRead);
+  const createChannel = useMutation(api.chat.create);
+  const openDm = useMutation(api.chat.openDm);
+  const changeMembers = useMutation(api.chat.members);
   const me = currentUser.id;
-  const people = members.filter((user) => user.status !== "Deactivated");
+  const people = members.filter((user) => user.status === "Active");
   const nameOf = (id: string) => members.find((user) => user.id === id)?.name ?? "Former member";
   const userOf = (id: string) => members.find((user) => user.id === id);
-  const channels = state.channels.filter((channel) => channel.kind === "channel" && channel.members.includes(me));
-  const [activeId, setActiveId] = useState(channels[0]?.id ?? "general");
+  const channels = conversations.filter((channel) => channel.kind === "channel");
+  const [selectedId, setActiveId] = useState("");
+  const activeId = conversations.some(channel => channel.id === selectedId) ? selectedId : channels[0]?.id ?? "";
   const [threadId, setThreadId] = useState<string | null>(null);
   const [pinsOnly, setPinsOnly] = useState(false);
   const [reacting, setReacting] = useState<string | null>(null);
@@ -393,10 +321,16 @@ export function ChatPage({
   const scroller = useRef<HTMLDivElement>(null);
 
   const dmWith = activeId.startsWith("dm:") ? activeId.split(":").slice(1).find((id) => id !== me) ?? me : null;
-  const active: Channel | undefined = dmWith
-    ? { id: activeId, name: nameOf(dmWith), topic: "Direct message", kind: "dm", members: [me, dmWith] }
-    : state.channels.find((channel) => channel.id === activeId);
-  const all = state.messages.filter((item) => item.channelId === activeId);
+  const active: Channel | undefined = conversations.find(channel => channel.id === activeId);
+  const feed = usePaginatedQuery(api.chat.messages, active ? { channelId: activeId } : "skip", { initialNumItems: 75 });
+  const all: Message[] = feed.results.map(item => ({
+    ...item,
+    reactions: Object.fromEntries(Object.entries(item.reactions).map(([key, people]) => [
+      String.fromCodePoint(...key.split("-").map(part => Number.parseInt(part, 16))), people,
+    ])),
+  }));
+  // Membership and message reads can update in the same subscription tick.
+  const newest = all[0]?.at;
   const repliesTo = (id: string) => all.filter((item) => item.parentId === id);
   const needle = query.trim().toLowerCase();
   const visible = all
@@ -406,42 +340,23 @@ export function ChatPage({
     .sort((a, b) => a.at - b.at);
   const thread = threadId ? all.find((item) => item.id === threadId) : undefined;
 
-  const patch = (change: (messages: Message[]) => Message[]) =>
-    setState((current) => ({ ...current, messages: change(current.messages) }));
-  const edit = (id: string, change: (message: Message) => Message) =>
-    patch((messages) => messages.map((item) => (item.id === id ? change(item) : item)));
-  const post = (text: string, parentId?: string, extra: Partial<Message> = {}) =>
-    patch((messages) => [
-      ...messages,
-      { id: crypto.randomUUID(), channelId: activeId, authorId: me, text, at: Date.now(), reactions: {}, parentId, ...extra },
-    ]);
+  const post = (text: string, parentId?: string) => {
+    if (active) runTask(send({ channelId: activeId, text, parentId }));
+  };
   const react = (id: string, emoji: string) => {
     setReacting(null);
-    edit(id, (item) => {
-      const who = item.reactions[emoji] ?? [];
-      const next = who.includes(me) ? who.filter((user) => user !== me) : [...who, me];
-      const reactions = { ...item.reactions, [emoji]: next };
-      if (!next.length) delete reactions[emoji];
-      return { ...item, reactions };
-    });
+    runTask(change({ id, operation: "react", value: emoji }));
   };
   const toTicket = (message: Message) => {
     const firstLine = message.text.split("\n")[0];
     const title = firstLine.length > 80 ? `${firstLine.slice(0, 77)}…` : firstLine;
-    const origin = active?.kind === "dm" ? `a direct message with ${active.name}` : `#${active?.name}`;
-    const ticketId = onCreateTicket(title, `${message.text}\n\nReported by ${nameOf(message.authorId)} in ${origin}.`, origin);
-    edit(message.id, (item) => ({ ...item, ticketId }));
-    post(`Opened ${ticketId} from this message.`, message.id, { system: true });
-    toast(`${ticketId} created from the message`);
+    const origin = dmWith ? `a direct message with ${nameOf(dmWith)}` : `#${active?.name}`;
+    runTask(onCreateTicket(title, `${message.text}\n\nReported by ${nameOf(message.authorId)} in ${origin}.`, message.id)
+      .then(id => toast(`${id} created from the message`)));
   };
-
-  // Opening a conversation marks it read and shows the latest message.
   useEffect(() => {
-    setState((current) => ({
-      ...current,
-      read: { ...current.read, [me]: { ...current.read[me], [activeId]: Date.now() } },
-    }));
-  }, [activeId, all.length, me, setState]);
+    if (activeId && newest !== undefined) runTask(read({ channelId: activeId, through: newest }));
+  }, [activeId, newest, read]);
   useLayoutEffect(() => {
     scroller.current?.scrollTo({ top: scroller.current.scrollHeight });
   }, [activeId, visible.length]);
@@ -495,7 +410,7 @@ export function ChatPage({
                 event.preventDefault();
                 const next = editing.text.trim();
                 if (!next) return shake(event.currentTarget);
-                edit(message.id, (item) => ({ ...item, text: next, edited: next !== item.text || item.edited }));
+                runTask(change({ id: message.id, operation: "edit", value: next }));
                 setEditing(null);
               }}
             >
@@ -587,7 +502,7 @@ export function ChatPage({
                 )}
                 {!inThread && (
                   <button
-                    onClick={() => edit(message.id, (item) => ({ ...item, pinned: !item.pinned }))}
+                    onClick={() => runTask(change({ id: message.id, operation: "pin" }))}
                     aria-label={message.pinned ? "Unpin" : "Pin"}
                     title={message.pinned ? "Unpin" : "Pin to this conversation"}
                   >
@@ -610,7 +525,7 @@ export function ChatPage({
                       onClick={() => {
                         if (!window.confirm("Delete this message?")) return;
                         if (threadId === message.id) setThreadId(null);
-                        patch((messages) => messages.filter((item) => item.id !== message.id && item.parentId !== message.id));
+                        runTask(change({ id: message.id, operation: "delete" }));
                       }}
                     >
                       <Trash2 size={14} />
@@ -672,7 +587,7 @@ export function ChatPage({
               <button
                 key={user.id}
                 className={`chat-link${id === activeId ? " active" : ""}${count ? " unread" : ""}`}
-                onClick={() => setActiveId(id)}
+                onClick={() => runTask(openDm({ otherId: user.id }).then(setActiveId))}
               >
                 <span className={`presence${user.lastActive === "Online" ? " on" : ""}`}>
                   <Avatar user={user} size="sm" />
@@ -682,9 +597,6 @@ export function ChatPage({
               </button>
             );
           })}
-        <p className="chat-note">
-          <FlaskConical size={13} strokeWidth={1.75} /> Messages stay in this browser. Teammates do not receive them.
-        </p>
       </aside>
 
       <section className="chat-main">
@@ -700,7 +612,7 @@ export function ChatPage({
                   ) : (
                     <Hash size={15} strokeWidth={1.75} />
                   )}
-                  {active.name}
+                  {dmWith ? nameOf(dmWith) : active.name}
                 </strong>
                 <span>{active.topic}</span>
               </div>
@@ -739,6 +651,8 @@ export function ChatPage({
               </button>
             </header>
             <div className="chat-scroll" ref={scroller}>
+              {feed.status === "CanLoadMore" && <button className="button" onClick={() => feed.loadMore(75)}>Load older messages</button>}
+
               {list.length ? (
                 <div className="msg-list">{list}</div>
               ) : (
@@ -750,7 +664,7 @@ export function ChatPage({
                       ? `Nothing in this conversation mentions “${query.trim()}”.`
                       : pinsOnly
                         ? "Pin a message to keep it at hand for everyone in the conversation."
-                        : `This is the start of your conversation${active.kind === "dm" ? ` with ${active.name}` : ` in #${active.name}`}.`
+                        : `This is the start of your conversation${active.kind === "dm" ? ` with ${dmWith ? nameOf(dmWith) : active.name}` : ` in #${dmWith ? nameOf(dmWith) : active.name}`}.`
                   }
                 />
               )}
@@ -758,7 +672,7 @@ export function ChatPage({
             <Composer
               key={activeId}
               members={people}
-              placeholder={active.kind === "dm" ? `Message ${active.name}` : `Message #${active.name}`}
+              placeholder={active.kind === "dm" ? `Message ${dmWith ? nameOf(dmWith) : active.name}` : `Message #${dmWith ? nameOf(dmWith) : active.name}`}
               onSend={(text) => post(text)}
             />
           </>
@@ -795,29 +709,14 @@ export function ChatPage({
 
       {creating && (
         <NewChannelModal
-          taken={state.channels.map((channel) => channel.name)}
+          taken={conversations.map((channel) => channel.name)}
           onClose={() => setCreating(false)}
-          onCreate={(name, topic, isPrivate) => {
-            const id = crypto.randomUUID();
-            setState((current) => ({
-              ...current,
-              channels: [
-                ...current.channels,
-                {
-                  id,
-                  name,
-                  topic,
-                  kind: "channel",
-                  isPrivate,
-                  members: isPrivate ? [me] : people.map((user) => user.id),
-                },
-              ],
-            }));
+          onCreate={(name, topic, isPrivate) => runTask(createChannel({ name, topic, isPrivate }).then(id => {
             setActiveId(id);
             setCreating(false);
             toast(`#${name} created`);
             if (isPrivate) setManaging(true);
-          }}
+          }))}
         />
       )}
 
@@ -828,38 +727,14 @@ export function ChatPage({
           me={me}
           userOf={userOf}
           onClose={() => setManaging(false)}
-          onAdd={(ids) => {
-            setState((current) => ({
-              ...current,
-              channels: current.channels.map((channel) =>
-                channel.id === active.id ? { ...channel, members: [...new Set([...channel.members, ...ids])] } : channel,
-              ),
-            }));
-            const names = ids.map(nameOf);
-            const listed = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : names[0];
-            post(`${currentUser.name} added ${listed} to #${active.name}.`, undefined, { system: true });
-            toast(`${ids.length === 1 ? names[0] : `${ids.length} people`} added to #${active.name}`);
-          }}
-          onRemove={(id) => {
-            const leaving = id === me;
-            post(
-              leaving ? `${currentUser.name} left #${active.name}.` : `${currentUser.name} removed ${nameOf(id)} from #${active.name}.`,
-              undefined,
-              { system: true },
-            );
-            setState((current) => ({
-              ...current,
-              channels: current.channels.map((channel) =>
-                channel.id === active.id ? { ...channel, members: channel.members.filter((member) => member !== id) } : channel,
-              ),
-            }));
-            if (leaving) {
+          onAdd={(ids) => runTask(changeMembers({ channelId: active.id, ids, remove: false }))}
+          onRemove={(id) => runTask(changeMembers({ channelId: active.id, ids: [id], remove: true }).then(() => {
+            if (id === me) {
               setManaging(false);
               setThreadId(null);
-              setActiveId(channels.find((channel) => channel.id !== active.id)?.id ?? dmId(me, me));
-              toast(`You left #${active.name}`);
+              setActiveId("");
             }
-          }}
+          }))}
         />
       )}
     </div>
@@ -1055,8 +930,7 @@ function MembersModal({
         <p className="modal-note">
           {channel.isPrivate
             ? "Only members can see a private channel and its messages."
-            : "Anyone in the workspace can be added to a public channel."}{" "}
-          Messages stay in this browser. There is no server to deliver them.
+            : "Anyone in the workspace can be added to a public channel."}
         </p>
         <footer>
           <button type="button" className="button" onClick={onClose}>
