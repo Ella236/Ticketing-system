@@ -27,6 +27,7 @@ export const byId = <
       | "serverRollups"
       | "pings"
       | "auditLog"
+      | "creditUnions"
     >,
 >(
   ctx: DataContext,

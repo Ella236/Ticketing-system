@@ -19,6 +19,8 @@ Configure these variables on the Convex deployment. Keep server secrets out of t
 | `HEALTHCHECK_INGEST_SECRET` | Authenticates healthcheck pings. Each check also has an individual URL token. |
 | `BANKING_INGEST_SECRET` | Authenticates banking detection events. |
 | `DEPLOYMENT_INGEST_SECRET` | Authenticates CI deployment events. |
+| `CORE_BANKING_MASTER_SECRET` | Derives the secret of every credit union that sends tickets from core banking. Use 32 random characters or more. Without it every request to `/integrations/core-banking/tickets` is refused. |
+| `SITE_URL` | The frontend address. Also used for the ticket link sent back to core banking, which is left out unless the address starts with `https://`. |
 
 Use a different random secret for each route. Each integration sends `Authorization: Bearer <route-secret>` to the HTTP actions URL. The app records mail and escalation delivery failures in the audit or incident history.
 
@@ -100,10 +102,96 @@ Send an event when the pipeline starts and again when it completes. Reuse the ex
 
 The application catalogue is in `shared/operationsCatalog.ts`. Environments are `Production`, `Staging`, and `UAT`. Statuses are `In progress`, `Succeeded`, `Failed`, and `Rolled back`. The environment matrix shows the latest successful deployment per application and environment. Pipeline execution and promotion stay in CI.
 
+### Tickets from core banking at `/integrations/core-banking/tickets`
+
+Each credit union runs its own core banking deployment. That deployment sends the application errors it captures as tickets and is told when a ticket changes status. This route does not use a bearer secret: every request is signed with the secret of the credit union that sends it.
+
+Set `AUTH_INVITE_ONLY=true` before the first credit union is added. Error traces can carry member names, account numbers and amounts, and without that setting anybody can create an account. IssuDesk was designed to hold no member identities, so treat these tickets as sensitive and keep the member list short.
+
+**Adding a credit union.** Set `CORE_BANKING_MASTER_SECRET` on the Convex deployment. As an admin open **Settings → Integrations** and add the credit union with its CU code (the Credit Union Association's code, stored in capitals and fixed once added), its name, optionally the tenant name its deployment sends, and optionally the `https://` address of its API. Use **Show secret** and enter three things on the credit union's side: `ISSUEDESK_URL` (the intake address shown on that screen) and `ISSUEDESK_SECRET` (the secret) in the server settings, and the CU code in core banking's own settings screen.
+
+The secret is never stored. It is `hex(HMAC-SHA256(key = CORE_BANKING_MASTER_SECRET, message = "<CODE>:<key version>"))`. **Rotate** raises the key version, so the old secret stops working at once. Changing `CORE_BANKING_MASTER_SECRET` replaces every credit union's secret. Each time a secret is shown or replaced is written to the audit log.
+
+**Request.** POST the JSON body with these headers.
+
+| Header | Value |
+| --- | --- |
+| `X-QSS-Credit-Union` | The CU code. |
+| `X-QSS-Timestamp` | Unix time in seconds. Refused when more than 300 seconds from the server's clock. |
+| `X-QSS-Signature` | `v1=` followed by the hex HMAC-SHA256 of `<timestamp>.<raw body>` under the credit union's secret. |
+| `Idempotency-Key` | Any string of 1 to 200 characters. |
+| `X-QSS-Event` | `monitoring.issue` |
+
+```json
+{
+  "event": "monitoring.issue",
+  "version": 1,
+  "tenant": "example-cu",
+  "project": "QSS",
+  "credit_union": { "code": "CU0123", "name": "Example Credit Union" },
+  "issue": {
+    "id": 40,
+    "title": "TypeError: x is not a function",
+    "source": "APP",
+    "kind": "TypeError",
+    "message": "x is not a function",
+    "culprit": "openLoan (src/pages/LoansPage.js)",
+    "stack": "...",
+    "handled": false,
+    "status": "OPEN",
+    "occurrences": 4,
+    "first_seen_at": "2026-12-23T10:30:00+00:00",
+    "last_seen_at": "2026-12-23T10:41:00+00:00",
+    "first_release": "1.4.0",
+    "last_release": "1.4.1",
+    "screen": "/loans"
+  },
+  "requested_by": "kofi",
+  "callback_path": "/v1/monitoring/issuedesk/callback"
+}
+```
+
+`event`, `version`, `tenant`, `issue.id` and `issue.title` are required. The body may hold up to 64,000 characters. `credit_union.code`, when sent, must equal the header. `callback_path` must be a plain path that starts with `/`.
+
+The ticket is a High priority Bug when `handled` is false and Medium otherwise. Its module comes from the first part of `screen`, its tags are `core-banking` and the CU code, and it is assigned and given targets like any other ticket. With no agent to assign, every admin is notified.
+
+**Answers.**
+
+| Status | Meaning |
+| --- | --- |
+| 201 | A ticket was created. |
+| 200 | A ticket for this `issue.id` already exists. Its occurrence count is updated and the same reference is returned. |
+| 401 | `{"error":"Not signed as agreed."}` for an unknown or switched-off credit union, an old timestamp, a wrong signature, or a server with no master secret. The reason is in the Convex logs only. |
+| 413 | The body is too large. |
+| 422 | The body or a header is not as described. The error names the field. |
+| 500 | The ticket could not be recorded. Send the request again. |
+
+```json
+{ "reference": "TKT-0012", "url": "https://desk.example.org/?ticket=TKT-0012", "status": "New" }
+```
+
+`url` is left out when `SITE_URL` is not an `https://` address.
+
+**Status changes sent back.** When the status of such a ticket changes, IssuDesk POSTs to the credit union's API address followed by the `callback_path` it sent. The request carries `X-QSS-Credit-Union`, `X-QSS-Timestamp` and `X-QSS-Signature`, signed the same way with the same secret.
+
+```json
+{
+  "tenant": "example-cu",
+  "issue_id": 40,
+  "reference": "TKT-0012",
+  "url": "https://desk.example.org/?ticket=TKT-0012",
+  "status": "In Progress",
+  "resolved": false,
+  "release": null
+}
+```
+
+`resolved` is true for Resolved and Closed. `release` is always null for now. Redirects are not followed. No answer, or HTTP 408, 429 or 5xx, is tried again after 30 seconds, 2 minutes, 10 minutes, 30 minutes and 2 hours (six attempts). Any other answer is final. Nothing is sent when the credit union is switched off or has no API address. Skipped, refused and abandoned callbacks are written to the audit log against the ticket.
+
 ## Scheduled jobs
 
 Convex checks missed pings and stale servers each minute, then checks SLA targets and running deployments every five minutes. Incident escalation follows the assigned policy and stops on acknowledgement or resolution. Metrics roll up hourly for the seven-day chart. Retention jobs remove raw samples after two days, rollups after eight days, and pings after 30 days.
 
 ## Verification
 
-Run `pnpm typecheck` and `pnpm build`. For a local integration check, use one Reporter and one Agent to verify ticket visibility and internal notes. Create a private channel and check that access changes as membership changes. Upload a file and verify it is available from a second authorized session. Replay an anomaly event and update a CI event with its original external ID to confirm the expected record counts.
+Run `pnpm typecheck` and `pnpm build`. For a local integration check, use one Reporter and one Agent to verify ticket visibility and internal notes. Create a private channel and check that access changes as membership changes. Upload a file and verify it is available from a second authorized session. Replay an anomaly event and update a CI event with its original external ID to confirm the expected record counts. Run `node --test shared/coreBanking.test.ts` to check the core banking signature, body and module rules.

@@ -7811,3 +7811,66 @@ button.ops-ticket:hover {
 .ops-page .ops-body > .release-list {
   padding-bottom: 72px;
 }
+
+/* ───────────────────────── Integrations (settings) ───────────────────────── */
+.callout.integration-callout {
+  margin: 12px 12px 0;
+}
+.integration-setup {
+  margin: 16px 12px 72px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+.integration-setup h3 {
+  padding: 12px 14px 0;
+  font-size: 13px;
+}
+.integration-setup > p {
+  padding: 4px 14px 12px;
+  color: var(--text-3);
+  font-size: 12px;
+}
+.integration-setup dl > div {
+  display: grid;
+  grid-template-columns: 170px minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+  min-height: 38px;
+  padding: 4px 14px;
+  border-top: 1px solid var(--line);
+}
+.integration-setup dt {
+  color: var(--text-3);
+}
+.integration-setup dd {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+.integration-setup code,
+.integration-callout code {
+  font-size: 12px;
+}
+.secret-field {
+  display: flex;
+  gap: 8px;
+}
+.secret-field input {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+}
+.ticket-cu {
+  color: var(--text-3);
+  font-size: 12px;
+  white-space: nowrap;
+}
+@media (max-width: 700px) {
+  .integration-setup dl > div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+}

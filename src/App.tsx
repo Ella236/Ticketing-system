@@ -117,6 +117,7 @@ import { api } from "../convex/_generated/api";
 import { diff, errorText, fileEndpoint, runTask } from "./backend";
 import { DEFAULT_SETTINGS as SETTINGS_DEFAULTS, MODULES } from "../shared/ticketDefaults";
 import { ChatPage, useChat } from "./Chat";
+import { IntegrationsSettings } from "./Integrations";
 import { BankingPage, type OpsTicketRequest, ReleasesPage, useOperations } from "./Operations";
 import { IconSwap, QuickActions, Select, UiRuntime, confetti, dissolveClear, toast } from "./ui";
 
@@ -196,10 +197,13 @@ type Ticket = {
   links?: TicketLink[];
   rating?: number;
   meta?: TicketMeta;
+  // Set on tickets sent by a credit union's core banking system.
+  creditUnion?: string;
+  external?: { tenant: string; issueId: number; occurrences?: number };
 };
 // Details captured for the reporter when the ticket is created, so nobody has
 // to ask for them afterwards.
-type TicketSource = "Web form" | "Chat" | "Incident" | "Banking monitor" | "Release";
+type TicketSource = "Web form" | "Chat" | "Incident" | "Banking monitor" | "Release" | "Core banking";
 type TicketMeta = {
   source: TicketSource;
   origin: string;
@@ -1775,6 +1779,11 @@ function TicketTable({
                 <td>
                   <span className="subject-cell">
                     <span className="cell-title">{ticket.title}</span>
+                    {ticket.creditUnion && (
+                      <span className="ticket-cu" title="Credit union">
+                        {ticket.creditUnion}
+                      </span>
+                    )}
                     {!compact && ticket.tags?.map((tag) => <TagChip key={tag} tag={tag} />)}
                   </span>
                 </td>
@@ -1848,10 +1857,15 @@ function TicketsPage({
   const [assignee, setAssignee] = useState("All");
   const [moduleFilter, setModuleFilter] = useState("All");
   const [tagFilter, setTagFilter] = useState("All");
+  // Not part of saved views: it only appears once core banking has sent a ticket.
+  const [creditUnionFilter, setCreditUnionFilter] = useState("All");
+  const creditUnionOptions = [
+    ...new Set(tickets.flatMap((ticket) => (ticket.creditUnion ? [ticket.creditUnion] : []))),
+  ].sort();
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [sort, setSort] = useState<SortState>(null);
   const [picked, setPicked] = useState<string[]>([]);
-  const activeFilters = [priority, assignee, moduleFilter, tagFilter].filter(
+  const activeFilters = [priority, assignee, moduleFilter, tagFilter, creditUnionFilter].filter(
     (value) => value !== "All",
   ).length;
   const [viewName, setViewName] = useState("");
@@ -1873,6 +1887,7 @@ function TicketsPage({
     setAssignee("All");
     setModuleFilter("All");
     setTagFilter("All");
+    setCreditUnionFilter("All");
   };
   // Everything this view covers before the status tab narrows it.
   const scoped = tickets.filter((ticket) => {
@@ -1884,6 +1899,7 @@ function TicketsPage({
         (assignee === "none" ? !ticket.assigneeId : ticket.assigneeId === assignee)) &&
       (moduleFilter === "All" || ticket.module === moduleFilter) &&
       (tagFilter === "All" || (ticket.tags ?? []).includes(tagFilter)) &&
+      (creditUnionFilter === "All" || ticket.creditUnion === creditUnionFilter) &&
       `${ticket.id} ${ticket.title} ${ticket.module} ${(ticket.tags ?? []).join(" ")}`
         .toLowerCase()
         .includes(query.toLowerCase())
@@ -2245,6 +2261,21 @@ function TicketsPage({
               ))}
             </Select>
           </label>
+          {creditUnionOptions.length > 0 && (
+            <label className="select-control">
+              <Landmark size={15} />
+              <Select
+                value={creditUnionFilter}
+                aria-label="Filter by credit union"
+                onChange={(event) => setCreditUnionFilter(event.target.value)}
+              >
+                <option value="All">Any credit union</option>
+                {creditUnionOptions.map((item) => (
+                  <option key={item}>{item}</option>
+                ))}
+              </Select>
+            </label>
+          )}
           {activeFilters > 0 && (
             <button className="text-button" onClick={clearFilters}>
               <X size={14} /> Clear filters
@@ -2342,7 +2373,10 @@ function TicketsPage({
                         {ticket.favorite && <Star size={13} fill="currentColor" />}
                       </div>
                       <h3>{ticket.title}</h3>
-                      <p>{ticket.module}</p>
+                      <p>
+                        {ticket.module}
+                        {ticket.creditUnion && ` · ${ticket.creditUnion}`}
+                      </p>
                       <footer>
                         <PriorityBadge priority={ticket.priority} />
                         <Avatar user={userById(ticket.assigneeId)} size="sm" />
@@ -4252,9 +4286,22 @@ function TicketDetail({
                     </span>
                     <div className="field-value">
                       <Avatar user={userById(ticket.reporterId)} size="sm" />
-                      {userById(ticket.reporterId)?.name ?? "Unknown"}
+                      {userById(ticket.reporterId)?.name ??
+                        (ticket.creditUnion ? "Core banking" : "Unknown")}
                     </div>
                   </div>
+                  {ticket.creditUnion && (
+                    <div className="field-row">
+                      <span className="field-label">
+                        <Landmark size={16} strokeWidth={1.75} /> Credit union
+                      </span>
+                      <div className="field-value">
+                        {ticket.meta?.source === "Core banking"
+                          ? ticket.meta.origin
+                          : ticket.creditUnion}
+                      </div>
+                    </div>
+                  )}
                   <div className="field-row">
                     <span className="field-label">
                       <Clock3 size={16} strokeWidth={1.75} /> Created
@@ -4341,6 +4388,8 @@ function TicketDetail({
                         ["Source", ticket.meta ? `${ticket.meta.source} · ${ticket.meta.origin}` : "Not recorded"],
                         ["Contact", ticket.meta?.contactEmail ?? userById(ticket.reporterId)?.email ?? "Unknown"],
                         ["Team", ticket.meta?.team ?? userById(ticket.reporterId)?.team ?? "Unknown"],
+                        ["Occurrences", ticket.external?.occurrences?.toString()],
+                        ["Core banking issue", ticket.external && `#${ticket.external.issueId}`],
                         ["Browser", ticket.meta?.browser],
                         ["System", ticket.meta?.os],
                         ["Screen", ticket.meta?.screen],
@@ -5832,7 +5881,7 @@ function ReportsPage({
   );
 }
 
-type SettingsTab = "SLA targets" | "Canned replies" | "Tags" | "Automations";
+type SettingsTab = "SLA targets" | "Canned replies" | "Tags" | "Automations" | "Integrations";
 
 function SettingsPage({
   settings,
@@ -5929,6 +5978,9 @@ function SettingsPage({
               icon: Zap,
               count: settings.rules.length,
             },
+            ...(canEdit
+              ? [{ id: "Integrations" as const, label: "Integrations", icon: Landmark }]
+              : []),
           ]}
         />
         <div className="tabbar-actions">
@@ -6189,6 +6241,7 @@ function SettingsPage({
           </div>
         </>
       )}
+      {tab === "Integrations" && canEdit && <IntegrationsSettings />}
       {tab === "Automations" && (
         <>
           {canEdit && (
@@ -6821,6 +6874,15 @@ function Workspace({ currentUser, members, onSignOut }: {
   const [page, setPage] = useState("home");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  // Links sent to core banking end in ?ticket=TKT-0012; the ticket opens once it has loaded.
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    const linked = url.searchParams.get("ticket");
+    if (!linked) return;
+    setSelectedId(linked);
+    url.searchParams.delete("ticket");
+    window.history.replaceState(null, "", url);
+  }, []);
   const [creating, setCreating] = useState(false);
   const [creatingAssignedToMe, setCreatingAssignedToMe] = useState(false);
   const [inviting, setInviting] = useState(false);
@@ -7079,7 +7141,7 @@ function Workspace({ currentUser, members, onSignOut }: {
         currentUser={currentUser}
         tickets={tickets}
         setTickets={setTickets}
-        members={members}
+        members={members.filter((member) => !member.id.startsWith("system:"))}
         setMembers={setMembers}
         onOpenInvite={() => setInviting(true)}
         query={search}

@@ -166,7 +166,13 @@ export const changeMember = mutation({
     const actor = await requireUser(ctx, "Admin");
     await requirePermission(ctx, actor, "members", "Modify");
     const target = await byId(ctx, "profiles", id);
-    if (!target || id === actor.id || target.owner || target.status === "Pending")
+    if (
+      !target ||
+      id === actor.id ||
+      target.owner ||
+      target.status === "Pending" ||
+      id.startsWith("system:")
+    )
       return fail("This member cannot be changed.");
     await ctx.db.patch(target._id, changes);
     await audit(ctx, actor.id, "change member", "profiles", id);

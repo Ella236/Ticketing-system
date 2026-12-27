@@ -10,6 +10,7 @@ import {
   type QueryCtx,
 } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
+import { internal } from "./_generated/api";
 import {
   audit,
   byId,
@@ -97,6 +98,111 @@ export const history = query({
   },
 });
 
+type TicketSettings = Pick<Doc<"settings">, "sla" | "rules"> | typeof DEFAULT_SETTINGS;
+type TicketMeta = Doc<"tickets">["meta"];
+
+// Everything a new ticket shares, whoever raises it: automation rules, the
+// least-loaded agent, the number, the targets, the checklist and the first event.
+export async function insertTicket(
+  ctx: MutationCtx,
+  input: {
+    reporter: Pick<Profile, "id" | "email" | "team">;
+    title: string;
+    description: string;
+    category: string;
+    module: string;
+    priority: Doc<"tickets">["priority"];
+    tags: Set<string>;
+    assigneeId?: string;
+    defaults: TicketSettings;
+    steps?: string[];
+    watchers: string[];
+    context: Pick<TicketMeta, "browser" | "os" | "screen" | "timezone" | "locale">;
+    source: TicketMeta["source"];
+    origin: string;
+    autoFilled: string[];
+    event: string;
+    extra?: Pick<Doc<"tickets">, "creditUnion" | "externalId" | "external">;
+  },
+) {
+  const { reporter, title, description, category, module, tags, defaults } = input;
+  let severity = input.priority;
+  let assigneeId = input.assigneeId;
+  const people = (await ctx.db.query("profiles").collect()).filter(
+    (person) => person.status === "Active" && person.role !== "Reporter",
+  );
+  if (assigneeId && !people.some((person) => person.id === assigneeId))
+    return fail("Select an active staff member.");
+  for (const rule of defaults.rules) {
+    if (!rule.enabled || rule.value !== { category, module, priority: severity }[rule.field])
+      continue;
+    if (rule.action === "tag") tags.add(rule.target);
+    else if (
+      rule.action === "assign" &&
+      !assigneeId &&
+      people.some((person) => person.id === rule.target)
+    )
+      assigneeId = rule.target;
+    else if (
+      rule.action === "priority" &&
+      ["Low", "Medium", "High", "Critical"].includes(rule.target)
+    ) {
+      severity = rule.target as typeof severity;
+    }
+  }
+  if (!assigneeId) {
+    const loads = new Map<string, number>();
+    for (const status of ["New", "Assigned", "In Progress", "On Hold", "In Review"] as const) {
+      for (const row of await ctx.db
+        .query("tickets")
+        .withIndex("by_status_due", (q) => q.eq("status", status))
+        .collect())
+        if (row.assigneeId) loads.set(row.assigneeId, (loads.get(row.assigneeId) ?? 0) + 1);
+    }
+    assigneeId = people
+      .filter((person) => person.role === "Agent" && person.id !== reporter.id)
+      .sort((a, b) => (loads.get(a.id) ?? 0) - (loads.get(b.id) ?? 0))[0]?.id;
+  }
+  const at = Date.now();
+  const id = `TKT-${String(await nextNumber(ctx, "ticket")).padStart(4, "0")}`;
+  const subtasks = (input.steps ?? STARTER_STEPS[category] ?? STARTER_STEPS.Other).map((text) => ({
+    id: crypto.randomUUID(),
+    text,
+    done: false,
+  }));
+  const status: Doc<"tickets">["status"] = assigneeId ? "Assigned" : "New";
+  await ctx.db.insert("tickets", {
+    id,
+    title,
+    description,
+    category,
+    priority: severity,
+    module,
+    reporterId: reporter.id,
+    assigneeId,
+    createdAt: isoNow(),
+    dueDate: new Date(at + defaults.sla[severity] * 86400000).toISOString(),
+    status,
+    tags: [...tags].slice(0, 50),
+    watchers: input.watchers,
+    subtasks,
+    links: [],
+    timeLogged: 0,
+    meta: {
+      ...input.context,
+      source: input.source,
+      origin: input.origin,
+      contactEmail: reporter.email,
+      team: reporter.team,
+      firstResponseDue: new Date(at + RESPONSE_HOURS[severity] * 3600000).toISOString(),
+      autoFilled: [...input.autoFilled, ...(assigneeId ? ["Assignee"] : [])],
+    },
+    ...input.extra,
+  });
+  await addEvent(ctx, id, reporter.id, "created", input.event);
+  return { id, assigneeId, at, status, priority: severity, people };
+}
+
 export const create = mutation({
   args: {
     title: v.string(),
@@ -142,93 +248,33 @@ export const create = mutation({
     const guess = inferFromText(`${title} ${description}`, defaults.tags);
     const category = clean((args.infer && guess.category) || args.category, 80);
     const module = clean((args.infer && guess.module) || args.module, 80);
-    let severity = (args.infer && guess.priority) || args.priority;
+    const severity = (args.infer && guess.priority) || args.priority;
     const tags = new Set([...args.tags.map((tag) => clean(tag, 50)), ...guess.tags]);
-    let assigneeId = user.role === "Reporter" ? undefined : args.assigneeId;
-    const people = (await ctx.db.query("profiles").collect()).filter(
-      (person) => person.status === "Active" && person.role !== "Reporter",
-    );
-    if (assigneeId && !people.some((person) => person.id === assigneeId))
-      return fail("Select an active staff member.");
-    for (const rule of defaults.rules) {
-      if (!rule.enabled || rule.value !== { category, module, priority: severity }[rule.field])
-        continue;
-      if (rule.action === "tag") tags.add(rule.target);
-      else if (
-        rule.action === "assign" &&
-        !assigneeId &&
-        people.some((person) => person.id === rule.target)
-      )
-        assigneeId = rule.target;
-      else if (
-        rule.action === "priority" &&
-        ["Low", "Medium", "High", "Critical"].includes(rule.target)
-      ) {
-        severity = rule.target as typeof severity;
-      }
-    }
-    if (!assigneeId) {
-      const loads = new Map<string, number>();
-      for (const status of ["New", "Assigned", "In Progress", "On Hold", "In Review"] as const) {
-        for (const row of await ctx.db
-          .query("tickets")
-          .withIndex("by_status_due", (q) => q.eq("status", status))
-          .collect())
-          if (row.assigneeId) loads.set(row.assigneeId, (loads.get(row.assigneeId) ?? 0) + 1);
-      }
-      assigneeId = people
-        .filter((person) => person.role === "Agent" && person.id !== user.id)
-        .sort((a, b) => (loads.get(a.id) ?? 0) - (loads.get(b.id) ?? 0))[0]?.id;
-    }
-    const at = Date.now();
-    const id = `TKT-${String(await nextNumber(ctx, "ticket")).padStart(4, "0")}`;
-    const subtasks = (
-      duplicate?.subtasks.map((item) => item.text) ??
-      STARTER_STEPS[category] ??
-      STARTER_STEPS.Other
-    ).map((text) => ({ id: crypto.randomUUID(), text, done: false }));
-    await ctx.db.insert("tickets", {
-      id,
+    const { id, assigneeId, at } = await insertTicket(ctx, {
+      reporter: user,
       title,
       description,
       category,
-      priority: severity,
       module,
-      reporterId: user.id,
-      assigneeId,
-      createdAt: isoNow(),
-      dueDate: new Date(at + defaults.sla[severity] * 86400000).toISOString(),
-      status: assigneeId ? "Assigned" : "New",
-      tags: [...tags].slice(0, 50),
+      priority: severity,
+      tags,
+      assigneeId: user.role === "Reporter" ? undefined : args.assigneeId,
+      defaults,
+      steps: duplicate?.subtasks.map((item) => item.text),
       watchers: [user.id],
-      subtasks,
-      links: [],
-      timeLogged: 0,
-      meta: {
-        ...args.context,
-        source: args.source,
-        origin,
-        contactEmail: user.email,
-        team: user.team,
-        firstResponseDue: new Date(at + RESPONSE_HOURS[severity] * 3600000).toISOString(),
-        autoFilled: [
-          "Contact",
-          "Environment",
-          "Response target",
-          "Due date",
-          "Checklist",
-          "Watchers",
-          ...(assigneeId ? ["Assignee"] : []),
-        ],
-      },
+      context: args.context,
+      source: args.source,
+      origin,
+      autoFilled: [
+        "Contact",
+        "Environment",
+        "Response target",
+        "Due date",
+        "Checklist",
+        "Watchers",
+      ],
+      event: duplicate ? `duplicated this ticket from ${duplicate.id}` : "created this ticket",
     });
-    await addEvent(
-      ctx,
-      id,
-      user.id,
-      "created",
-      duplicate ? `duplicated this ticket from ${duplicate.id}` : "created this ticket",
-    );
     if (duplicate) {
       const files = await ctx.db
         .query("attachments")
@@ -447,9 +493,17 @@ export const change = mutation({
           await notify(ctx, recipients, "comment", `New comment on ${row.id}`, text, row.id);
         }
       }
+      const moved = !!patch.status && patch.status !== row.status;
+      if (moved) patch.updatedAt = isoNow();
       if (Object.keys(patch).length) await ctx.db.patch(row._id, patch);
-      if (patch.status && patch.status !== row.status) {
+      if (patch.status && moved) {
         await audit(ctx, user.id, `status: ${patch.status}`, "tickets", row.id);
+        if (row.external && row.creditUnion)
+          await ctx.scheduler.runAfter(0, internal.coreBanking.sendStatus, {
+            ticketId: row.id,
+            status: patch.status,
+            attempt: 1,
+          });
         await notify(
           ctx,
           recipients,

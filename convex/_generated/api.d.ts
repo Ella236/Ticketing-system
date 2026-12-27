@@ -11,6 +11,7 @@
 import type * as access from "../access.js";
 import type * as auth from "../auth.js";
 import type * as chat from "../chat.js";
+import type * as coreBanking from "../coreBanking.js";
 import type * as crons from "../crons.js";
 import type * as delivery from "../delivery.js";
 import type * as email from "../email.js";
@@ -33,6 +34,7 @@ declare const fullApi: ApiFromModules<{
   access: typeof access;
   auth: typeof auth;
   chat: typeof chat;
+  coreBanking: typeof coreBanking;
   crons: typeof crons;
   delivery: typeof delivery;
   email: typeof email;

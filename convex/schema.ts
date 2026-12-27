@@ -38,6 +38,7 @@ export const source = v.union(
   v.literal("Incident"),
   v.literal("Banking monitor"),
   v.literal("Release"),
+  v.literal("Core banking"),
 );
 export const browser = {
   browser: v.string(),
@@ -142,9 +143,33 @@ export default defineSchema({
     slaWarning: opt(b),
     slaBreached: opt(b),
     responseBreached: opt(b),
+    creditUnion: opt(s),
+    externalId: opt(s),
+    external: opt(
+      v.object({
+        tenant: s,
+        issueId: n,
+        callbackPath: opt(s),
+        idempotencyKey: s,
+        occurrences: opt(n),
+      }),
+    ),
+    updatedAt: opt(s),
   })
     .index("by_reporter", ["reporterId"])
-    .index("by_status_due", ["status", "dueDate"]),
+    .index("by_status_due", ["status", "dueDate"])
+    .index("by_external", ["externalId"])
+    .index("by_credit_union", ["creditUnion"]),
+  creditUnions: defineTable({
+    code: s,
+    name: s,
+    tenant: opt(s),
+    apiUrl: opt(s),
+    active: b,
+    keyVersion: n,
+    createdAt: n,
+    lastSeenAt: opt(n),
+  }).index("by_code", ["code"]),
   ticketEvents: keyed({
     ticketId: s,
     authorId: s,
