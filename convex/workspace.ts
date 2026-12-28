@@ -116,7 +116,11 @@ export const savePermission = mutation({
   },
   handler: async (ctx, args) => {
     const actor = await requireUser(ctx, "Admin");
-    if (!["tickets", "modules", "notes", "reports", "members", "files"].includes(args.area))
+    if (
+      !["tickets", "modules", "notes", "reports", "members", "files", "coreBanking"].includes(
+        args.area,
+      )
+    )
       return fail("Unknown permission area.");
     const row = await byId(ctx, "permissions", "workspace");
     const defaults = DEFAULT_PERMISSIONS[args.area as PermissionArea];

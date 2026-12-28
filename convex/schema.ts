@@ -169,7 +169,42 @@ export default defineSchema({
     keyVersion: n,
     createdAt: n,
     lastSeenAt: opt(n),
+    // Where the credit union's own application is opened from here.
+    appUrl: opt(s),
   }).index("by_code", ["code"]),
+  // A session one of us holds at a credit union. The access token is kept here
+  // for the server's own calls and is never part of anything a browser reads.
+  cuSessions: defineTable({
+    code: s,
+    userId: s,
+    sessionId: s,
+    kind: v.union(v.literal("API"), v.literal("APP")),
+    lookOnly: b,
+    ticket: opt(s),
+    reason: opt(s),
+    workingAs: opt(s),
+    openedAt: n,
+    expiresAt: n,
+    endedAt: opt(n),
+    token: opt(s),
+    tokenExpiresAt: opt(n),
+  })
+    .index("by_user_code", ["userId", "code"])
+    .index("by_code", ["code", "openedAt"]),
+  // Every change sent to a credit union from here, with how it was answered.
+  cuChanges: defineTable({
+    code: s,
+    userId: s,
+    sessionId: s,
+    ticket: s,
+    method: s,
+    path: s,
+    title: opt(s),
+    status: n,
+    at: n,
+  })
+    .index("by_code", ["code", "at"])
+    .index("by_ticket", ["ticket", "at"]),
   ticketEvents: keyed({
     ticketId: s,
     authorId: s,

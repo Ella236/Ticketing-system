@@ -13,6 +13,7 @@ import { audit, byId, clean, fail, isoNow, requireUser, type DataContext } from 
 import { notify } from "./notifications";
 import { insertTicket } from "./tickets";
 import { DEFAULT_SETTINGS } from "../shared/ticketDefaults";
+import { normalizeAppUrl } from "../shared/cuAccess";
 import {
   MAX_CALLBACK_ATTEMPTS,
   SYSTEM_REPORTER_ID,
@@ -53,11 +54,22 @@ export const list = query({
         rows
           .sort((a, b) => a.code.localeCompare(b.code))
           .map(
-            async ({ code, name, tenant, apiUrl, active, keyVersion, createdAt, lastSeenAt }) => ({
+            async ({
               code,
               name,
               tenant,
               apiUrl,
+              appUrl,
+              active,
+              keyVersion,
+              createdAt,
+              lastSeenAt,
+            }) => ({
+              code,
+              name,
+              tenant,
+              apiUrl,
+              appUrl,
               active,
               keyVersion,
               createdAt,
@@ -83,6 +95,7 @@ export const save = mutation({
     name: v.string(),
     tenant: v.optional(v.string()),
     apiUrl: v.optional(v.string()),
+    appUrl: v.optional(v.string()),
     active: v.boolean(),
     create: v.boolean(),
   },
@@ -99,7 +112,15 @@ export const save = mutation({
       return fail("The tenant name can hold letters, numbers, dots, dashes and underscores only.");
     const address = normalizeApiUrl(args.apiUrl ?? "");
     if (!address.ok) return fail(address.error);
-    const fields = { name, tenant, apiUrl: address.value, active: args.active };
+    const application = normalizeAppUrl(args.appUrl ?? "");
+    if (!application.ok) return fail(application.error);
+    const fields = {
+      name,
+      tenant,
+      apiUrl: address.value,
+      appUrl: application.value,
+      active: args.active,
+    };
     const row = await findByCode(ctx, code);
     if (args.create) {
       if (row) return fail(`A credit union with the code ${code} already exists.`);

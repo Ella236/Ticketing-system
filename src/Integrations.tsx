@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { useAction, useMutation, useQuery } from "convex/react";
 import { api } from "../convex/_generated/api";
 import { INTAKE_PATH, normalizeApiUrl, normalizeCode } from "../shared/coreBanking";
+import { normalizeAppUrl } from "../shared/cuAccess";
 import { EmptyState } from "./App";
 import { errorText } from "./backend";
 import { CircleAlert, Copy, Eye, Landmark, Pencil, Plus, Power, RotateCcw, X } from "./icons";
@@ -12,6 +13,7 @@ type CreditUnion = {
   name: string;
   tenant?: string;
   apiUrl?: string;
+  appUrl?: string;
   active: boolean;
   keyVersion: number;
   createdAt: number;
@@ -55,10 +57,12 @@ function CreditUnionModal({
   const [name, setName] = useState(current?.name ?? "");
   const [tenant, setTenant] = useState(current?.tenant ?? "");
   const [apiUrl, setApiUrl] = useState(current?.apiUrl ?? "");
+  const [appUrl, setAppUrl] = useState(current?.appUrl ?? "");
   const [active, setActive] = useState(current?.active ?? true);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const address = normalizeApiUrl(apiUrl);
+  const application = normalizeAppUrl(appUrl);
   const problem =
     code.trim() && !normalizeCode(code)
       ? "The CU code can hold letters, numbers, dots, dashes and underscores (up to 32 characters)."
@@ -66,14 +70,16 @@ function CreditUnionModal({
         ? "The tenant name can hold letters, numbers, dots, dashes and underscores only."
         : !address.ok
           ? address.error
-          : "";
+          : !application.ok
+            ? application.error
+            : "";
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (problem || busy) return;
     setBusy(true);
     setError("");
     try {
-      await save({ code, name, tenant, apiUrl, active, create: !current });
+      await save({ code, name, tenant, apiUrl, appUrl, active, create: !current });
       toast(current ? "Credit union saved" : "Credit union added");
       onClose();
     } catch (failure) {
@@ -136,6 +142,17 @@ function CreditUnionModal({
             maxLength={300}
             inputMode="url"
           />
+        </label>
+        <label>
+          Application address (optional)
+          <input
+            value={appUrl}
+            onChange={(event) => setAppUrl(event.target.value)}
+            placeholder="https://app.example-cu.org"
+            maxLength={300}
+            inputMode="url"
+          />
+          <small>Where support opens this credit union's own application from the console.</small>
         </label>
         <label className="check-line">
           <input
@@ -254,6 +271,7 @@ export function IntegrationsSettings() {
         name: row.name,
         tenant: row.tenant,
         apiUrl: row.apiUrl,
+        appUrl: row.appUrl,
         active: !row.active,
         create: false,
       });

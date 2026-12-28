@@ -118,6 +118,7 @@ import { diff, errorText, fileEndpoint, runTask } from "./backend";
 import { DEFAULT_SETTINGS as SETTINGS_DEFAULTS, MODULES } from "../shared/ticketDefaults";
 import { ChatPage, useChat } from "./Chat";
 import { IntegrationsSettings } from "./Integrations";
+import { CoreBankingPage } from "./CoreBanking";
 import { BankingPage, type OpsTicketRequest, ReleasesPage, useOperations } from "./Operations";
 import { IconSwap, QuickActions, Select, UiRuntime, confetti, dissolveClear, toast } from "./ui";
 
@@ -463,6 +464,7 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
       { id: "servers", label: "Servers", icon: Server },
       { id: "healthchecks", label: "Healthchecks", icon: HeartPulse },
       { id: "banking", label: "Banking operations", icon: Landmark },
+      { id: "core-banking", label: "Core banking", icon: Workflow },
       { id: "releases", label: "Releases", icon: Rocket },
     ],
   },
@@ -483,7 +485,7 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
   },
 ];
 
-const STAFF_PAGES = new Set(["servers", "healthchecks", "banking", "releases", "incidents", "policies", "oncall"]);
+const STAFF_PAGES = new Set(["servers", "healthchecks", "banking", "core-banking", "releases", "incidents", "policies", "oncall"]);
 const canOpenPage = (page: string, role: Role) =>
   (page !== "users" && page !== "settings" || role === "Admin") &&
   (!STAFF_PAGES.has(page) || role !== "Reporter");
@@ -515,6 +517,7 @@ const PAGE_SEARCH: Record<string, { placeholder: string; jump?: boolean }> = {
   policies: { placeholder: "Search tickets", jump: true },
   healthchecks: { placeholder: "Search healthchecks" },
   banking: { placeholder: "Search anomalies and detection rules" },
+  "core-banking": { placeholder: "Search credit unions" },
   releases: { placeholder: "Search deployments and versions" },
 };
 
@@ -3090,6 +3093,11 @@ const PERMISSION_AREAS = [
     id: "files",
     label: "Files & Attachments",
     desc: "Upload, inspect, and download supporting attachments",
+  },
+  {
+    id: "coreBanking",
+    label: "Core Banking (credit unions)",
+    desc: "View: no access. Edit: monitor and trace entries. Modify: make changes with a ticket. Reporters never get in",
   },
 ] as const;
 
@@ -7230,7 +7238,11 @@ function Workspace({ currentUser, members, onSignOut }: {
         }
       />
     );
-  } else if (page === "policies")
+  } else if (page === "core-banking")
+    content = (
+      <CoreBankingPage isAdmin={currentUser.role === "Admin"} query={search} onOpenTicket={setSelectedId} />
+    );
+  else if (page === "policies")
     content = (
       <PoliciesPage monitoring={monitoring} canEdit={currentUser.role !== "Reporter"} />
     );
