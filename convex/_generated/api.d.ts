@@ -22,6 +22,7 @@ import type * as monitoring from "../monitoring.js";
 import type * as notifications from "../notifications.js";
 import type * as operations from "../operations.js";
 import type * as tickets from "../tickets.js";
+import type * as twoStep from "../twoStep.js";
 import type * as users from "../users.js";
 import type * as workspace from "../workspace.js";
 
@@ -46,6 +47,7 @@ declare const fullApi: ApiFromModules<{
   notifications: typeof notifications;
   operations: typeof operations;
   tickets: typeof tickets;
+  twoStep: typeof twoStep;
   users: typeof users;
   workspace: typeof workspace;
 }>;

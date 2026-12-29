@@ -433,6 +433,24 @@ export default defineSchema({
     .index("by_status_started", ["status", "startedAt"])
     .index("by_environment", ["appId", "env", "status", "startedAt"])
     .index("by_started", ["startedAt"]),
+  // The second sign-in step of one person: the seeds their authenticator key and
+  // recovery codes are worked out from (shared/twoStep.ts), never those themselves.
+  // No `seed` means it is not set up yet.
+  twoStep: defineTable({
+    userId: s,
+    seed: opt(s),
+    since: opt(n),
+    lastStep: n,
+    recoverySeed: opt(s),
+    recoveryUsed: v.array(n),
+    wrong: n,
+    lockedUntil: opt(n),
+    pending: opt(v.object({ seed: s, sessionId: v.id("authSessions") })),
+  }).index("by_user", ["userId"]),
+  // The sessions that entered a code.
+  twoStepPasses: defineTable({ sessionId: v.id("authSessions"), userId: s, at: n })
+    .index("by_session", ["sessionId"])
+    .index("by_user", ["userId"]),
   auditLog: defineTable({ actor: s, action: s, area: s, target: s, at: n }).index("by_target", [
     "area",
     "target",

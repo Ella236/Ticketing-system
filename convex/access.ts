@@ -1,5 +1,5 @@
 import { DEFAULT_PERMISSIONS, type PermissionArea } from "../shared/permissions";
-import { getAuthUserId } from "@convex-dev/auth/server";
+import { getAuthSessionId, getAuthUserId } from "@convex-dev/auth/server";
 import { ConvexError } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
@@ -28,6 +28,8 @@ export const byId = <
       | "pings"
       | "auditLog"
       | "creditUnions"
+      | "twoStep"
+      | "twoStepPasses"
     >,
 >(
   ctx: DataContext,
@@ -39,9 +41,21 @@ export const byId = <
   return indexed.unique() as unknown as Promise<Doc<T> | null>;
 };
 
+// True once the session has entered its code (convex/twoStep.ts). A session that
+// was ended is refused at once, though its token is good for a little longer.
+export async function passedSecondStep(ctx: DataContext) {
+  const sessionId = await getAuthSessionId(ctx);
+  if (!sessionId || !(await ctx.db.get(sessionId))) return false;
+  const pass = await ctx.db
+    .query("twoStepPasses")
+    .withIndex("by_session", (q) => q.eq("sessionId", sessionId))
+    .unique();
+  return !!pass;
+}
+// Everything a person reads or changes comes through here. A password alone is nobody.
 export async function viewer(ctx: DataContext) {
   const id = await getAuthUserId(ctx);
-  return id ? byId(ctx, "profiles", id) : null;
+  return id && (await passedSecondStep(ctx)) ? byId(ctx, "profiles", id) : null;
 }
 export async function requireUser(ctx: DataContext, role?: "Agent" | "Admin") {
   const user = await viewer(ctx);

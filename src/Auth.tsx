@@ -24,6 +24,7 @@ import {
   X,
 } from "./icons";
 import { Avatar, type User } from "./App";
+import { TwoStepModal, TwoStepSettings, type TwoStepChange } from "./TwoStep";
 import { Select, shake, toast } from "./ui";
 
 const MIN_PASSWORD = 8;
@@ -138,6 +139,38 @@ function PasswordField({
   );
 }
 
+// The page around every sign-in form.
+export function AuthFrame({ children }: { children: ReactNode }) {
+  return (
+    <div className="auth-screen">
+      <aside className="auth-panel">
+        <AuthBrand />
+        <h2>Tickets, incidents <span>and on-call</span></h2>
+        <img
+          className="auth-art"
+          src={`${import.meta.env.BASE_URL}issudesk-sign-in.webp`}
+          alt=""
+          width={900}
+          height={900}
+          fetchPriority="high"
+        />
+      </aside>
+
+      <main className="auth-access">
+        <AuthBrand className="auth-mobile-brand" />
+        <div className="auth-access-center">
+          {children}
+        </div>
+
+        <footer className="auth-help">
+          <LifeBuoy size={17} aria-hidden="true" />
+          <p><strong>Need help?</strong> Contact your workspace admin.</p>
+        </footer>
+      </main>
+    </div>
+  );
+}
+
 export function AuthScreen() {
   const { signIn } = useAuthActions();
   const [invitedEmail] = useState(() => new URLSearchParams(window.location.search).get("invite"));
@@ -223,160 +256,137 @@ export function AuthScreen() {
   };
 
   return (
-    <div className="auth-screen">
-      <aside className="auth-panel">
-        <AuthBrand />
-        <h2>Tickets, incidents <span>and on-call</span></h2>
-        <img
-          className="auth-art"
-          src={`${import.meta.env.BASE_URL}issudesk-sign-in.webp`}
-          alt=""
-          width={900}
-          height={900}
-          fetchPriority="high"
-        />
-      </aside>
+    <AuthFrame>
+      <form className="auth-card" ref={form} onSubmit={submit} aria-labelledby="auth-title" aria-busy={busy}>
+        {step !== "signin" && (
+          <button type="button" className="auth-back" onClick={() => go("signin")} disabled={busy}>
+            <ArrowLeft size={16} aria-hidden="true" /> Back to sign in
+          </button>
+        )}
 
-      <main className="auth-access">
-        <AuthBrand className="auth-mobile-brand" />
-        <div className="auth-access-center">
-          <form className="auth-card" ref={form} onSubmit={submit} aria-labelledby="auth-title" aria-busy={busy}>
-            {step !== "signin" && (
-              <button type="button" className="auth-back" onClick={() => go("signin")} disabled={busy}>
-                <ArrowLeft size={16} aria-hidden="true" /> Back to sign in
-              </button>
-            )}
+        <header className="auth-heading">
+          <span className="auth-step-icon"><StepIcon size={23} aria-hidden="true" /></span>
+          <h1 id="auth-title">{copy.title}</h1>
+          <p className="auth-lead">
+            {copy.description}
+            {needsCode && <> <strong>{email}</strong>.</>}
+          </p>
+        </header>
 
-            <header className="auth-heading">
-              <span className="auth-step-icon"><StepIcon size={23} aria-hidden="true" /></span>
-              <h1 id="auth-title">{copy.title}</h1>
-              <p className="auth-lead">
-                {copy.description}
-                {needsCode && <> <strong>{email}</strong>.</>}
-              </p>
-            </header>
-
-            <fieldset className="auth-fields" disabled={busy}>
-              {step === "signup" && (
-                <div className="auth-field">
-                  <label htmlFor="auth-name">Full name</label>
-                  <div className="auth-control">
-                    <UserRound className="auth-field-icon" size={17} aria-hidden="true" />
-                    <input
-                      id="auth-name"
-                      name="name"
-                      required
-                      maxLength={100}
-                      autoComplete="name"
-                      placeholder="Your full name"
-                      value={name}
-                      onChange={(event) => setName(event.target.value)}
-                    />
-                  </div>
-                </div>
-              )}
-
-              {!needsCode && (
-                <div className="auth-field">
-                  <label htmlFor="auth-email">Work email</label>
-                  <div className="auth-control">
-                    <AtSign className="auth-field-icon" size={17} aria-hidden="true" />
-                    <input
-                      id="auth-email"
-                      name="email"
-                      type="email"
-                      required
-                      maxLength={254}
-                      autoComplete={step === "signin" ? "username" : "email"}
-                      autoCapitalize="none"
-                      spellCheck={false}
-                      placeholder="you@company.com"
-                      value={email}
-                      onChange={(event) => setEmail(event.target.value)}
-                    />
-                  </div>
-                </div>
-              )}
-
-              {needsCode && (
-                <div className="auth-field">
-                  <label htmlFor="auth-code">Verification code</label>
-                  <div className="auth-control">
-                    <ShieldCheck className="auth-field-icon" size={17} aria-hidden="true" />
-                    <input
-                      id="auth-code"
-                      name="code"
-                      type="text"
-                      required
-                      autoComplete="one-time-code"
-                      autoCapitalize="none"
-                      spellCheck={false}
-                      placeholder="Enter your code"
-                      value={code}
-                      onChange={(event) => setCode(event.target.value)}
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    className="auth-link auth-field-action"
-                    onClick={() => go(step === "verify-email" ? verificationSource : "reset-email")}
-                  >
-                    Change email
-                  </button>
-                </div>
-              )}
-
-              {(step === "signin" || step === "signup" || step === "reset-password") && (
-                <PasswordField
-                  key={step}
-                  label={step === "signin" ? "Password" : step === "signup" ? "Create a password" : "New password"}
-                  value={password}
-                  onChange={setPassword}
-                  isNew={step !== "signin"}
-                  action={step === "signin" && (
-                    <button type="button" className="auth-link auth-field-action" onClick={() => go("reset-email")}>
-                      Forgot password?
-                    </button>
-                  )}
+        <fieldset className="auth-fields" disabled={busy}>
+          {step === "signup" && (
+            <div className="auth-field">
+              <label htmlFor="auth-name">Full name</label>
+              <div className="auth-control">
+                <UserRound className="auth-field-icon" size={17} aria-hidden="true" />
+                <input
+                  id="auth-name"
+                  name="name"
+                  required
+                  maxLength={100}
+                  autoComplete="name"
+                  placeholder="Your full name"
+                  value={name}
+                  onChange={(event) => setName(event.target.value)}
                 />
-              )}
+              </div>
+            </div>
+          )}
 
-              {step === "signin" && (
-                <label className="auth-check">
-                  <input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} />
-                  Keep me signed in
-                </label>
-              )}
-            </fieldset>
+          {!needsCode && (
+            <div className="auth-field">
+              <label htmlFor="auth-email">Work email</label>
+              <div className="auth-control">
+                <AtSign className="auth-field-icon" size={17} aria-hidden="true" />
+                <input
+                  id="auth-email"
+                  name="email"
+                  type="email"
+                  required
+                  maxLength={254}
+                  autoComplete={step === "signin" ? "username" : "email"}
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  placeholder="you@company.com"
+                  value={email}
+                  onChange={(event) => setEmail(event.target.value)}
+                />
+              </div>
+            </div>
+          )}
 
-            {error && (
-              <p className="auth-error auth-feedback" role="alert">
-                <AlertCircle size={17} aria-hidden="true" /> {error}
-              </p>
-            )}
+          {needsCode && (
+            <div className="auth-field">
+              <label htmlFor="auth-code">Verification code</label>
+              <div className="auth-control">
+                <ShieldCheck className="auth-field-icon" size={17} aria-hidden="true" />
+                <input
+                  id="auth-code"
+                  name="code"
+                  type="text"
+                  required
+                  autoComplete="one-time-code"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  placeholder="Enter your code"
+                  value={code}
+                  onChange={(event) => setCode(event.target.value)}
+                />
+              </div>
+              <button
+                type="button"
+                className="auth-link auth-field-action"
+                onClick={() => go(step === "verify-email" ? verificationSource : "reset-email")}
+              >
+                Change email
+              </button>
+            </div>
+          )}
 
-            <button className="button button-primary auth-submit" type="submit" disabled={busy}>
-              {busy ? copy.pending : copy.submit}
-              {busy ? <LoaderCircle className="auth-spinner" size={18} aria-hidden="true" /> : <ArrowRight size={18} aria-hidden="true" />}
-            </button>
-
-            {step === "signin" && (
-              <p className="auth-switch">
-                New to IssuDesk?{" "}
-                <button type="button" className="auth-link" onClick={() => go("signup")} disabled={busy}>
-                  Create an account
+          {(step === "signin" || step === "signup" || step === "reset-password") && (
+            <PasswordField
+              key={step}
+              label={step === "signin" ? "Password" : step === "signup" ? "Create a password" : "New password"}
+              value={password}
+              onChange={setPassword}
+              isNew={step !== "signin"}
+              action={step === "signin" && (
+                <button type="button" className="auth-link auth-field-action" onClick={() => go("reset-email")}>
+                  Forgot password?
                 </button>
-              </p>
-            )}
-          </form>
-        </div>
+              )}
+            />
+          )}
 
-        <footer className="auth-help">
-          <LifeBuoy size={17} aria-hidden="true" />
-          <p><strong>Need help?</strong> Contact your workspace admin.</p>
-        </footer>
-      </main>
-    </div>
+          {step === "signin" && (
+            <label className="auth-check">
+              <input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} />
+              Keep me signed in
+            </label>
+          )}
+        </fieldset>
+
+        {error && (
+          <p className="auth-error auth-feedback" role="alert">
+            <AlertCircle size={17} aria-hidden="true" /> {error}
+          </p>
+        )}
+
+        <button className="button button-primary auth-submit" type="submit" disabled={busy}>
+          {busy ? copy.pending : copy.submit}
+          {busy ? <LoaderCircle className="auth-spinner" size={18} aria-hidden="true" /> : <ArrowRight size={18} aria-hidden="true" />}
+        </button>
+
+        {step === "signin" && (
+          <p className="auth-switch">
+            New to IssuDesk?{" "}
+            <button type="button" className="auth-link" onClick={() => go("signup")} disabled={busy}>
+              Create an account
+            </button>
+          </p>
+        )}
+      </form>
+    </AuthFrame>
   );
 }
 
@@ -521,6 +531,7 @@ export function ProfileModal({
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
   const [error, setError] = useState("");
+  const [change, setChange] = useState<TwoStepChange | null>(null);
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const formElement = event.currentTarget;
@@ -542,6 +553,8 @@ export function ProfileModal({
     toast(next ? "Profile and password saved" : "Profile saved");
     onClose();
   };
+  // In place of this form, which keeps what was typed until it comes back.
+  if (change) return <TwoStepModal change={change} onClose={() => setChange(null)} />;
   return (
     <div className="modal-backdrop">
       <form className="invite-modal account-modal" onSubmit={submit}>
@@ -603,6 +616,7 @@ export function ProfileModal({
             </label>
           </div>
         </div>
+        <TwoStepSettings onChange={setChange} />
         {error && (
           <p className="auth-error" role="alert">
             <AlertCircle size={14} strokeWidth={1.75} /> {error}

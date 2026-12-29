@@ -35,8 +35,9 @@ A modern support ticketing and operations workspace built with **React 19**, **T
 1. Run `pnpm install`.
 2. Run `pnpm dev:backend`. Choose a local deployment for local development or connect your Convex project. The CLI populates `VITE_CONVEX_URL` and `VITE_CONVEX_SITE_URL` in `.env.local`.
 3. With Convex running, run `pnpm exec auth --skip-git-check --web-server-url http://localhost:8443` to configure the auth signing keys and site URL.
-4. Open the Vite preview. Run `pnpm dev` if Vite is stopped. Create an account and sign in to initialize its workspace profile.
-5. From the deployment administrator’s terminal, run the command below to grant the first account the Owner role.
+4. Set the secret of the second sign-in step: `openssl rand -hex 32 | pnpm exec convex env set TWO_STEP_SECRET`. Nobody can sign in without it.
+5. Open the Vite preview. Run `pnpm dev` if Vite is stopped. Create an account, set up two-step sign-in with an authenticator app, and the workspace profile is made.
+6. From the deployment administrator’s terminal, run the command below to grant the first account the Owner role.
 
 ```sh
 pnpm exec convex run users:bootstrapOwner '{"email":"your-work-email@example.com"}'

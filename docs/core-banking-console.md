@@ -97,14 +97,14 @@ session ends at once, and none can be opened until it is switched on again.
 ## Tests
 
 ```
-node --test shared/cuAccess.test.ts shared/cuFixes.test.ts shared/coreBanking.test.ts
+node --test shared/*.test.ts
 npm run typecheck
 ```
 
 ## Known limits
 
-- IssueDesk has no second sign-in step. The password asked for when a change-session opens is the
-  same one that signs in, so a stolen password can open one. Adding a second step to IssueDesk
-  sign-in closes this.
+- The second sign-in step (docs/convex-setup.md) is asked for once per browser, not again when a
+  change-session opens. That asks for the password only, so an unlocked computer left signed in,
+  together with the password, can open one.
 - A new password set for a user is shown once and written nowhere. Give it by phone or in person.
 - The lists show the first page the server gives (100 rows in most). Narrow the search for more.

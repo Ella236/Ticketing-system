@@ -111,6 +111,7 @@ import {
   useMonitoring,
 } from "./Monitoring";
 import { AuthScreen, ProfileMenu, ProfileModal } from "./Auth";
+import { TwoStepScreen } from "./TwoStep";
 import { useAuthActions, useAuthToken } from "@convex-dev/auth/react";
 import { useConvexAuth, useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import { api } from "../convex/_generated/api";
@@ -162,6 +163,8 @@ export type User = {
   lastActive: string;
   owner?: boolean;
   status: "Active" | "Pending" | "Deactivated";
+  // Sent to administrators only.
+  twoStep?: boolean;
 };
 
 type HistoryItem = {
@@ -3128,6 +3131,7 @@ function UsersPage({
   const [focusedRole, setFocusedRole] = useState<RoleKey | null>(null);
   const permissionOverrides = useQuery(api.workspace.permissions, {});
   const savePermission = useMutation(api.workspace.savePermission);
+  const resetTwoStep = useMutation(api.twoStep.reset);
   const permissions: PermissionMatrix = { ...DEFAULT_PERMISSIONS, ...permissionOverrides };
   const setPermission = (area: string, role: RoleKey, level: AccessLevel) => {
     if (role !== "Owner") runTask(savePermission({ area, role, level }));
@@ -3166,6 +3170,15 @@ function UsersPage({
       ),
     );
     setMenuId(null);
+  };
+  const askResetTwoStep = (target: User) => {
+    setMenuId(null);
+    if (
+      window.confirm(
+        `Reset two-step sign-in for ${target.name}? They set it up again the next time they sign in, so anyone who knows their password could do it first. Speak to them before you reset it.`,
+      )
+    )
+      runTask(resetTwoStep({ id: target.id }).then(() => toast("Two-step sign-in reset")));
   };
   const assignNext = (user: User) => {
     const next = tickets.find((ticket) => !ticket.assigneeId && ticket.status !== "Closed");
@@ -3265,6 +3278,12 @@ function UsersPage({
                     <Clock3 size={15} />
                     Last active
                   </th>
+                  {currentUser.role === "Admin" && (
+                    <th>
+                      <Lock size={15} />
+                      Two-step
+                    </th>
+                  )}
                   <th>
                     <CircleDot size={15} />
                     Status
@@ -3313,6 +3332,9 @@ function UsersPage({
                       <td className={`muted-cell ${user.lastActive === "Online" ? "online-text" : ""}`}>
                         {user.lastActive}
                       </td>
+                      {currentUser.role === "Admin" && (
+                        <td className="muted-cell">{user.twoStep ? "On" : "Not set up"}</td>
+                      )}
                       <td>
                         <span className={`member-status ${user.status.toLowerCase()}`}>
                           <i />
@@ -3347,6 +3369,11 @@ function UsersPage({
                             >
                               <Copy size={16} /> Copy email
                             </button>
+                            {user.twoStep && !user.owner && user.id !== currentUser.id && (
+                              <button onClick={() => askResetTwoStep(user)}>
+                                <Lock size={16} /> Reset two-step sign-in
+                              </button>
+                            )}
                             {!user.owner && (
                               <button
                                 className={user.status === "Deactivated" ? "" : "danger"}
@@ -6720,25 +6747,46 @@ function ShortcutsModal({ onClose }: { onClose: () => void }) {
 
 export default function App() {
   const { isAuthenticated, isLoading } = useConvexAuth();
-  const profile = useQuery(api.users.me, isAuthenticated ? {} : "skip");
+  const twoStep = useQuery(api.twoStep.status, isAuthenticated ? {} : "skip");
+  // Kept on screen after the step is passed, until the recovery codes are saved.
+  const [holding, setHolding] = useState(false);
+  const passed = isAuthenticated && twoStep?.state === "passed" && !holding;
+  const profile = useQuery(api.users.me, passed ? {} : "skip");
   const initialize = useMutation(api.users.initialize);
   const { signOut } = useAuthActions();
   const [setupError, setSetupError] = useState("");
   useEffect(() => {
-    if (isAuthenticated && profile === null) {
+    if (passed && profile === null) {
       setSetupError("");
       void initialize({}).catch(error => setSetupError(errorText(error)));
     }
-  }, [isAuthenticated, profile, initialize]);
+  }, [passed, profile, initialize]);
   useEffect(() => {
-    if (isAuthenticated) return;
+    if (passed) return;
     const mode = localStorage.getItem("issudesk-theme-mode");
     const dark = mode === "dark" || (mode === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
     document.documentElement.dataset.theme = dark ? "dark" : "light";
     document.documentElement.dataset.accent = localStorage.getItem("issudesk-theme-accent") ?? "violet";
+  }, [passed]);
+  useEffect(() => {
+    if (!isAuthenticated) setHolding(false);
   }, [isAuthenticated]);
-  if (isLoading || (isAuthenticated && !profile && !setupError)) return <main className="auth-main">Opening IssuDesk…</main>;
+  const opening = <main className="auth-main">Opening IssuDesk…</main>;
+  if (isLoading) return opening;
   if (!isAuthenticated) return <><AuthScreen /><UiRuntime /></>;
+  if (!twoStep) return opening;
+  if (!passed) return (
+    <>
+      <TwoStepScreen
+        state={twoStep.state}
+        ready={twoStep.ready}
+        onHold={setHolding}
+        onSignOut={() => runTask(signOut())}
+      />
+      <UiRuntime />
+    </>
+  );
+  if (!profile && !setupError) return opening;
   if (!profile || profile.status !== "Active") return (
     <main className="auth-main">
       <p>{setupError || "Your account is deactivated. Contact a workspace administrator."}</p>

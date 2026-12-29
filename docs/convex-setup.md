@@ -12,6 +12,7 @@ Configure these variables on the Convex deployment. Keep server secrets out of t
 | --- | --- |
 | `AUTH_INVITE_ONLY=true` | Restricts account creation to pending workspace invitations and the email in `AUTH_BOOTSTRAP_EMAIL`. |
 | `AUTH_BOOTSTRAP_EMAIL` | Allows the first account to sign up in invitation-only workspaces. Run `users:bootstrapOwner` as the deployment administrator once that account has signed in. |
+| `TWO_STEP_SECRET` | What everyone's authenticator key and recovery codes are worked out from. Use 32 random characters or more, and set it **before** deploying: without it nobody can sign in. Changing it makes everyone set up their phone again, with an administrator's help. |
 | `AUTH_VERIFY_EMAIL=true` | Verifies mailbox ownership before opening a session. Configure email delivery first. |
 | `RESEND_API_KEY`, `AUTH_FROM_EMAIL` | Deliver invitations, verification codes, password recovery codes, and incident email. Use a verified sending domain. |
 | `ESCALATION_WEBHOOK_URL`, `ESCALATION_WEBHOOK_SECRET` | Deliver SMS and phone escalation requests to an external service. The webhook receives the incident ID, channel, recipients, title, and body. Map recipients to phone numbers in that service. |
@@ -23,6 +24,26 @@ Configure these variables on the Convex deployment. Keep server secrets out of t
 | `SITE_URL` | The frontend address. Also used for the ticket link sent back to core banking, which is left out unless the address starts with `https://`. |
 
 Use a different random secret for each route. Each integration sends `Authorization: Bearer <route-secret>` to the HTTP actions URL. The app records mail and escalation delivery failures in the audit or incident history.
+
+## Two-step sign-in
+
+Everyone signs in with a password and then a six-digit code from an authenticator app (Google Authenticator, Microsoft Authenticator, 1Password and so on). There is no way to switch it off for one person.
+
+- **The first time**, IssuDesk shows a picture to scan and then ten recovery codes. Each recovery code replaces the app once.
+- **It is enforced on the server.** A session that has only the password reaches nothing: `viewer` in `convex/access.ts` treats it as nobody, and every function goes through it. A test fails if a new public function does not.
+- **Staying signed in.** A browser that entered a code is not asked again until it signs out or its session ends after 30 days.
+- **Wrong codes.** Five in a row stop every code for that person for 15 minutes. A code works once.
+- **A new phone or new recovery codes:** My profile. Both ask for a code first. A new phone signs every other browser out of the second step.
+- **A member who lost the phone and the codes:** an administrator opens Members, the member's menu, **Reset two-step sign-in**. The next person to sign in with that password sets it up, so speak to the member first.
+- **The owner who lost both**, from the deployment administrator's terminal:
+
+  ```sh
+  pnpm exec convex run --prod twoStep:resetByEmail '{"email":"owner@example.com"}'
+  ```
+
+The database holds only random seeds. The keys and recovery codes are worked out from them and `TWO_STEP_SECRET` when needed, so a copy of the database gives nobody a code.
+
+**When this is first deployed**, everyone already signed in is asked to set it up on their next request. An older copy of the website cannot show that page, so publish the new website right after the Convex functions.
 
 ## HTTP integrations
 

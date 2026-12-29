@@ -15,6 +15,7 @@ import {
   clean,
   fail,
   isoNow,
+  passedSecondStep,
   publicFields,
   requirePermission,
   requireUser,
@@ -42,7 +43,7 @@ export const initialize = mutation({
   args: {},
   handler: async (ctx) => {
     const id = await getAuthUserId(ctx);
-    if (!id) return fail("Sign in to continue.");
+    if (!id || !(await passedSecondStep(ctx))) return fail("Sign in to continue.");
     const existing = await byId(ctx, "profiles", id);
     if (existing) return;
     const account = await ctx.db.get(id);
@@ -94,11 +95,19 @@ export const list = query({
   args: {},
   handler: async (ctx) => {
     const user = await requireUser(ctx);
+    const secured =
+      user.role === "Admin"
+        ? new Set(
+            (await ctx.db.query("twoStep").collect()).filter((row) => row.seed).map((row) => row.userId),
+          )
+        : null;
     return (await ctx.db.query("profiles").collect())
       .filter((item) => user.role === "Admin" || item.status === "Active")
       .map((item) => ({
         ...publicFields(item),
         initials: initials(item.name),
+        // Told to administrators only.
+        ...(secured ? { twoStep: secured.has(item.id) } : {}),
         lastActive:
           item.status === "Active"
             ? Date.now() - Date.parse(item.lastActive) < 120000

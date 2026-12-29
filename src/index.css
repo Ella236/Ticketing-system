@@ -2334,6 +2334,13 @@
 .members-table .dd-trigger:hover {
   border-color: var(--line-strong);
 }
+.members-table .dd-trigger {
+  min-width: 104px;
+}
+/* The table scrolls sideways, which would cut off the last rows' menu. */
+.members-table-wrap {
+  padding-bottom: 190px;
+}
 .members-table td.num-cell {
   font-weight: 400;
   font-variant-numeric: tabular-nums;
@@ -6484,6 +6491,95 @@ input.dissolving {
 
   .auth-spinner {
     animation: none;
+  }
+}
+
+/* ───────────────────────── Two-step sign-in ───────────────────────── */
+.two-step-code input {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.08em;
+}
+
+.two-step-setup {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.two-step-setup div > p {
+  margin: 0 0 7px;
+}
+
+.two-step-link {
+  display: none;
+}
+
+.two-step-qr {
+  flex-shrink: 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fff;
+}
+
+.two-step-setup code,
+.two-step-recovery code {
+  color: var(--text);
+  font-size: 13px;
+  letter-spacing: 0.04em;
+}
+
+.two-step-recovery {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.two-step-recovery ol {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px 18px;
+  margin: 0;
+  padding: 15px 18px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--bg-muted);
+  list-style: none;
+}
+
+.two-step-recovery > div,
+.two-step-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.two-step-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 0 18px;
+  color: var(--text-2);
+}
+
+.two-step-body p {
+  margin: 0;
+  line-height: 1.5;
+}
+
+@media (max-width: 480px) {
+  .two-step-setup {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .two-step-link {
+    display: inline-block;
+    margin-top: 10px;
+    color: var(--accent-text);
+    font-weight: 600;
   }
 }
 
